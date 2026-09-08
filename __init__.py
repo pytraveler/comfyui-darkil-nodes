@@ -32,6 +32,12 @@ from .nodes.conditioning.krea2_rebalance_eq import Krea2RebalanceEqualizer
 from .nodes.conditioning import presets as _krea2_eq_presets  # registers HTTP routes
 
 from .nodes.files.files_list import FilesList
+from .nodes.files.erase_metadata import EraseMetadata
+
+from .nodes.images.temp_image_loader import TempImageLoader
+from .nodes.images.vault_image_loader import VaultImageLoader
+from .nodes.images.save_image_clean import SaveImageNoMeta
+from .nodes.images import routes as _images_routes  # registers HTTP routes
 
 
 NODE_CLASS_MAPPINGS = {
@@ -67,6 +73,12 @@ NODE_CLASS_MAPPINGS = {
 
     # FILES
     as_node_name(FilesList): FilesList,
+    as_node_name(EraseMetadata): EraseMetadata,
+
+    # IMAGES
+    as_node_name(TempImageLoader): TempImageLoader,
+    as_node_name(VaultImageLoader): VaultImageLoader,
+    as_node_name(SaveImageNoMeta): SaveImageNoMeta,
 }
 
 
@@ -103,6 +115,12 @@ NODE_DISPLAY_NAME_MAPPINGS = {
 
     # FILES
     as_node_name(FilesList): "Files list from dir [darkilNodes]",
+    as_node_name(EraseMetadata): "Erase Metadata [darkilNodes]",
+
+    # IMAGES
+    as_node_name(TempImageLoader): "Load Image (Temp) [darkilNodes]",
+    as_node_name(VaultImageLoader): "Load Image (Encrypted Vault) [darkilNodes]",
+    as_node_name(SaveImageNoMeta): "Save Image (no metadata) [darkilNodes]",
 }
 
 WEB_DIRECTORY = "./web/js"

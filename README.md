@@ -409,6 +409,161 @@ This repository contains custom nodes for ComfyUI that extend functionality for 
   - `first_filename` (STRING): Name/path of the first file after sorting
   - `files_count` (INT): Total number of files found
 
+#### 2. Erase Metadata [darkilNodes]
+- **Category**: darkilNodes/files
+- **Description**: Takes the workflow, and every other tag, out of media that passes
+  through it. One input, one output, and anything it does not recognise comes out
+  exactly as it went in.
+- **Read this part first, it decides whether the node is any use to you**: ComfyUI
+  does not carry metadata along the links. An `IMAGE` or a `MASK` is a plain tensor,
+  `AUDIO` is a waveform and a sample rate, `LATENT` is a tensor as well; none of them
+  has anywhere to keep a workflow. The workflow is stamped on at save time, by the
+  save node, out of hidden inputs the engine hands it straight from the request.
+  Nothing standing upstream of a save node can prevent that. Put this node in front
+  of `Save Image` and it will report in the console that there was nothing to remove,
+  because there was not. If that is what you wanted, start ComfyUI with
+  `--disable-metadata`: it switches the workflow off for every save node at once and
+  costs nothing. For the same thing per workflow rather than per server, use
+  `Save Image (no metadata)` below.
+- **What it does work on**:
+  - `VIDEO` - a video object is a wrapper around a real file, tags and all. Worse,
+    saving one copies the tags of the source container into the new file, so a video
+    that has been through ComfyUI once drags its old workflow along every time it is
+    saved again. The node hands on a copy with the container and stream tags gone and
+    leaves the file it was given alone.
+  - **File names** - any `STRING` naming an existing media file, and any list or tuple
+    of them, is cleaned where it lies; the path itself comes back unchanged. This is
+    the case that covers images and audio, because the only moment their metadata
+    exists is after the file has been written. Packs that hand you their output paths,
+    VideoHelperSuite among them, plug straight in. A relative name is looked for in the
+    folders ComfyUI writes to, and nowhere else.
+  - **Bytes** - an encoded file passed around as `bytes` is cleaned in memory.
+- **Formats it takes apart itself, copying the pixels through byte for byte**:
+  - PNG - `tEXt`, `zTXt`, `iTXt`, `eXIf`, `tIME`, and anything parked after `IEND`
+  - JPEG - EXIF, XMP, IPTC and comments; JFIF, the ICC profile and the Adobe marker
+    stay, because dropping those changes the colours
+  - WEBP - EXIF and XMP, still and animated, with the `VP8X` flags corrected
+  - GIF - comment and application blocks, keeping the loop count so animations still loop
+- **Formats it rewrites through a stream copy**, which is lossless but rebuilds the
+  file: MP4, MOV, MKV, WEBM, AVI, FLV, TS, MP3, FLAC, WAV, OGG, OPUS, M4A, AAC
+- **What it does not touch**: EXR, TIFF, and any container not on that list. A file it
+  cannot parse, or one that is truncated, is left alone rather than guessed at.
+- **Inputs**:
+  - `value` (*): anything at all
+- **Outputs**:
+  - `value` (*): the same thing, cleaned wherever that was possible
+- **Notes**:
+  - Files are rewritten into a temporary copy and moved into place, so an interrupted
+    run cannot leave you with half a file.
+  - Running it twice costs nothing: the second pass finds no tags and does not rewrite.
+  - What came out of each file is reported in the ComfyUI console, one line per file.
+
+### Image Nodes
+
+#### 1. Load Image (Temp) [darkilNodes]
+![Load Image (Temp)](docs/images/node_load_temp_image.png)
+- **Category**: darkilNodes/images
+- **Description**: A Load Image whose uploads never reach `ComfyUI/input`. Files are stored in
+  `ComfyUI/temp/darkil_temp_images/<bucket>/`, and ComfyUI wipes its whole temp folder both when
+  the server starts and when it stops, so the images live exactly as long as the session does.
+- **Features**:
+  - Upload with a button or by dropping files on the node, several at a time
+  - Prev / next arrows with a counter to step through the images of this node
+  - Remove the selected image, or clear the node's whole set
+  - Short image info right on the node: size, aspect ratio, format, colour mode, file size
+  - Every node instance owns its bucket; a copy of the node shares the same one
+- **Inputs**:
+  - `image` (COMBO): The selected file, written the way ComfyUI writes image widget values:
+    `darkil_temp_images/<bucket>/<name> [temp]`
+- **Outputs**:
+  - `image` (IMAGE): The decoded image, same conventions as the stock loader
+  - `mask` (MASK): Inverted alpha channel, zeros when the image has none
+  - `width` (INT), `height` (INT): Pixel size
+  - `aspect_ratio` (FLOAT): Width divided by height
+  - `aspect_ratio_text` (STRING): The readable form, for example `16:9` or `1.85:1`
+  - `format` (STRING): PNG, JPEG, WEBP and so on
+  - `info` (STRING): The one line summary shown on the node
+  - `help` (STRING): The node help text
+- **Note**: After a server restart the temporary files are gone. The node reports the missing file
+  and you upload it again.
+- **Mask editor**: works on this node. It saves what you paint into `ComfyUI/input` - its own
+  behaviour, not something the node controls - and points the node at that copy, so the one image
+  you masked does outlive the session. The node says `edited copy, from the input folder` while
+  that is what it is pointing at.
+
+#### 2. Load Image (Encrypted Vault) [darkilNodes]
+![Load Image (Encrypted Vault)](docs/images/node_load_img_sec_unlocked.png)
+- **Category**: darkilNodes/images
+- **Description**: Reads images out of a password protected container kept in `ComfyUI/input`.
+  One file holds many images, and without the password nothing in it is readable: not the pixels,
+  not the file names, not the catalogue itself.
+- **Features**:
+  - AES-256-CTR with an HMAC-SHA256 tag on every block; the key comes from the password through
+    PBKDF2-HMAC-SHA256 with 200000 iterations
+  - The password is typed in a dialog and turned into a key that lives only in the running ComfyUI
+    process. It is never written to the workflow, to a file, or to the log
+  - A lock button forgets the key straight away; restarting ComfyUI forgets it too
+  - Add images with a button or by dropping them on the node, step through them, delete one
+  - Encrypted thumbnails are stored alongside each image, so browsing does not decrypt full images
+  - Short image info right on the node: size, aspect ratio, format, colour mode, file size
+  - Adding an image never rewrites what is already in the file; deleting one leaves a gap that is
+    reclaimed automatically once gaps pass a quarter of the file
+- **Inputs**:
+  - `vault_file` (STRING): Name of the container inside `ComfyUI/input`
+  - `entry_id` (STRING): Which image is selected, set by the node UI and hidden on the node
+- **Outputs**: the same set as Load Image (Temp) above
+- **Dependencies**: none required. It uses `cryptography` or `pycryptodome` when either is installed,
+  and falls back to a built-in pure Python AES otherwise, which is correct but roughly a megabyte a
+  second. All three write the same file format, so a vault moves between machines either way.
+- **Mask editor**: works, and the round trip stays inside the vault. The editor reads the URL the
+  node is showing, which is this pack's own and decrypts the entry on the way out - the pixels exist
+  in memory and in the browser, never as a file on disk. What the editor then saves as a plain PNG
+  in `ComfyUI/input` is ComfyUI's own doing and cannot be switched off, so the node takes it right
+  back: the file is read, stored as a new encrypted entry `<original>_masked.png`, and its four
+  scratch files are deleted. The original entry is left alone.
+
+- **Note on the password in transit**: it travels from the browser to ComfyUI over the same
+  connection every other request uses. On a local ComfyUI that is fine. A ComfyUI published on a
+  network without TLS sends it in the clear. There is also no password recovery: lose it and the
+  images are gone.
+
+Naming a container that is not there yet is how you make one - `unlock` offers to create it:
+
+![Vault file not found](docs/images/node_load_img_sec_locked.png)
+
+![Creating a vault](docs/images/node_load_img_sec_make.png)
+
+After that, and after every restart, the node asks for the password once:
+
+![Unlocking a vault](docs/images/node_load_img_sec_pswd.png)
+
+#### 3. Save Image (no metadata) [darkilNodes]
+![Save Image (no metadata)](docs/images/node_save_img_wo_meta.png)
+- **Category**: darkilNodes/images
+- **Description**: Saves images to the output folder with nothing in them but the
+  picture: no prompt, no workflow, no EXIF.
+- **How it manages that**: the stock save node asks the engine for the hidden
+  `PROMPT` and `EXTRA_PNGINFO` inputs and writes them into the file. This one never
+  asks for them, so there is nothing to write even by accident. The encoded bytes
+  then go through the same stripper `Erase Metadata` uses, so anything the encoder
+  added on its own is taken out as well; when that happens it is reported in the
+  console, because it means the encoder did something the node did not expect.
+- **Everything else works like the stock node**: the same `filename_prefix`
+  formatting including `%date:yyyy-MM-dd%` and `subfolder/name`, the same counter,
+  the same `%batch_num%`, and the images come out of the node again so it can sit in
+  the middle of a chain rather than only at the end.
+- **Inputs**:
+  - `images` (IMAGE): the images to save
+  - `filename_prefix` (STRING): prefix for the file name, subfolders allowed
+  - `format` (COMBO): `png`, `jpeg` or `webp`. PNG and WEBP keep an alpha channel,
+    JPEG drops it
+  - `quality` (INT, 1-100): JPEG and WEBP only, ignored for PNG. 100 makes WEBP
+    lossless, which keeps alpha exactly and still beats PNG on size
+- **Outputs**:
+  - `images` (IMAGE): the same images, so the node can be chained
+- **Note**: JPEG keeps its `APP0`/JFIF segment, which carries the pixel density and
+  is not metadata about the picture's origin. Nothing else survives.
+
 ## Installation
 
 1. Clone or download this repository into your ComfyUI custom_nodes folder:

@@ -14,6 +14,116 @@ registry, which is a separate workflow and does not need a tag.
 
 Dates are the dates the version was published. Newest first.
 
+## 0.4.0 - 2026-09-08
+
+### Added
+
+- **Save Image (no metadata): the counterpart Erase Metadata cannot be.** A node
+  standing in front of a save node cannot stop it writing the workflow, because the
+  save node gets it from hidden inputs the engine fills straight from the request.
+  So the answer is a save node that never asks for those inputs in the first place -
+  there is then nothing for it to write, by accident or otherwise. PNG, JPEG and
+  WEBP, with quality 100 selecting lossless WEBP, and the encoded bytes still go
+  through the same stripper Erase Metadata uses, so anything the encoder added on
+  its own comes out too and is named in the console. Everything else behaves like
+  the stock node: the same filename_prefix formatting and subfolders, the same
+  counter, the same %batch_num%, and the images leave the node again so it can sit
+  in the middle of a chain. ComfyUI's `--disable-metadata` does the same thing for
+  every save node at once; this is the per-workflow version of it.
+
+- **Erase Metadata: one input, one output, and the workflow taken back out of what
+  goes through.** ComfyUI writes the workflow into everything it saves, each format
+  in its own way, and there is no switch for one node in particular. What this node
+  can do about that is narrower than it first looks, and it says so rather than
+  pretending: nothing travels along a ComfyUI link carrying metadata. An IMAGE is a
+  tensor, AUDIO is a waveform and a sample rate; the workflow is stamped on at save
+  time, by the save node, out of hidden inputs the engine hands it straight from the
+  request, so no node standing upstream can prevent it. Two things do carry tags,
+  though, and those are what the node is for. A VIDEO object is a wrapper around a
+  real file, and saving one copies the source container's tags into the new file, so
+  a video that has been through ComfyUI once drags its old workflow into every later
+  save; the node passes on a copy with the tags gone. And any string naming a media
+  file - or a list of them, which is how the packs that expose their output paths
+  hand them over - is cleaned where it lies, which is the case that covers images and
+  audio, whose metadata only exists once the file is written. PNG, JPEG, WEBP and GIF
+  are taken apart chunk by chunk with the pixels copied through byte for byte; MP4,
+  MOV, MKV, WEBM, AVI, MP3, FLAC, WAV, OGG and OPUS are rewritten by stream copy.
+  Files are replaced through a temporary copy, a second pass finds nothing left to do,
+  and a file that cannot be parsed is left alone rather than guessed at. For the case
+  the node cannot help with, the answer is ComfyUI's own `--disable-metadata`.
+
+- **Load Image (Temp): uploads that last exactly as long as the session does.**
+  The stock loader writes every picture you try into `ComfyUI/input`, where it
+  stays until someone remembers to go and delete it, and a workflow shared later
+  quietly refers to a file the other machine does not have. This one uploads into
+  `ComfyUI/temp` instead - a folder ComfyUI already erases both when the server
+  starts and when it stops - so a picture dragged in to check something is gone by
+  the next restart without anyone doing anything. Each node owns its own bucket in
+  there, with arrows and a counter to step through what it holds, a delete for one
+  image and a delete for all of them, and the file list is caught up again whenever
+  the node is clicked, so two copies of the node never disagree about what is in
+  the bucket they share. When the files really are gone the node says so by name
+  rather than failing on a path.
+
+- **The temp loader speaks ComfyUI's own dialect of image widget value, so the
+  mask editor works on it.** A node holding a picture is expected to write it down
+  as `subfolder/name`, and every tool that wants that picture back re-derives it
+  from that string rather than from the preview already on screen - defaulting the
+  folder to `input`, because that is where a loaded image normally lives. A temp
+  file described that way is looked for in the wrong folder and simply 404s, which
+  is what the mask editor hit. The value now carries the folder with it, as
+  `darkil_temp_images/<bucket>/<name> [temp]`, which is the same annotation the
+  core loader uses. What the mask editor then saves lands in `input`, which is its
+  behaviour and not the node's; the node follows the pointer and says
+  `edited copy, from the input folder` while it is doing so, rather than quietly
+  showing one image and running another.
+
+- **Load Image (Encrypted Vault): one password protected file holding many
+  images.** A container in `ComfyUI/input` where nothing is readable without the
+  password - not the pixels, not the file names, not even the catalogue saying
+  which entries exist. Blocks are AES-256-CTR with an HMAC-SHA256 tag, keyed
+  through PBKDF2-HMAC-SHA256 from the password. The password is typed into a
+  dialog, turned into a key, and that key lives in the running ComfyUI process and
+  nowhere else: not in the workflow JSON, not in a file, not in the log. The lock
+  button forgets it on the spot and a restart forgets it anyway, after which the
+  node asks again rather than running on something stale.
+
+- **The vault is written so that adding an image cannot damage the ones already
+  in it.** New blobs and a fresh catalogue are appended past everything that
+  exists, and only then do two eight byte fields in the header start pointing at
+  the new catalogue. A crash before that last write leaves rubbish at the end of
+  the file and a header still describing the previous state, which reads exactly
+  as it did before. Deleting drops an entry from the catalogue and leaves its
+  bytes behind; once the holes pass a quarter of the file it is rewritten without
+  them. Every entry also carries its own encrypted thumbnail, so paging through a
+  vault decrypts a few kilobytes per image rather than the image.
+
+- **The mask editor works on the vault, and what you paint goes back in encrypted.**
+  Two things about it are ComfyUI's own design and neither can be argued with: it
+  reads whatever URL the node is showing, and it saves the result as a plain PNG in
+  the input folder. The first half turns out to cost nothing: the URL the node shows
+  is this pack's own, it decrypts the entry on the way out, and the editor is happy
+  with it - so the pixels live in memory and in the browser and are never a file on
+  disk at all. The second half is not optional, so the node takes it straight back.
+  The moment the editor points the node at its result, that file is read, stored as
+  a new encrypted entry `<original>_masked.png`, and the four scratch files it left
+  in `input` are deleted. The original entry stays where it was, so a bad edit costs
+  nothing. Locking now also clears the picture off the node, which needs saying
+  because ComfyUI's preview widget keeps drawing the last image it was handed unless
+  it is removed outright.
+
+- **No new dependencies for any of it.** The vault uses `cryptography` if it is
+  installed, then `pycryptodome`, and otherwise a pure Python AES that ships with
+  the pack. The fallback runs at roughly a megabyte a second, which is slow and
+  still correct - it is checked against the FIPS-197 vectors on load - and all
+  three produce byte identical containers, so a vault made on one machine opens on
+  another whatever is installed there.
+
+- **Both loaders report what the image actually is.** Width and height, the aspect
+  ratio as a number and in the form people say out loud (`16:9`, `1.85:1`), the
+  format, and a one line summary that is both drawn on the node and available as
+  an output.
+
 ## 0.3.0 - 2026-08-17
 
 ### Added
