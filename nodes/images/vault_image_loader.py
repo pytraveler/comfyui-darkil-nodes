@@ -57,7 +57,10 @@ Widgets and buttons:
 - **add**: put one or more images into the container.
 - **remove**: delete the selected image from the container.
 
-Images can also be dropped straight onto an unlocked node.
+Images can also be dropped straight onto the node, or pasted into it with ctrl+v
+or the `Paste Image` entry in the node menu. Pasting into a locked vault asks for
+the password first rather than refusing. A pasted picture arrives from the browser
+named `image.png`, so it is renamed to `pasted_<date>_<time>.png` on the way in.
 
 Outputs:
 1. **image** - the decoded image, same conventions as the stock loader (EXIF rotation

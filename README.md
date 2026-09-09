@@ -467,7 +467,8 @@ This repository contains custom nodes for ComfyUI that extend functionality for 
   `ComfyUI/temp/darkil_temp_images/<bucket>/`, and ComfyUI wipes its whole temp folder both when
   the server starts and when it stops, so the images live exactly as long as the session does.
 - **Features**:
-  - Upload with a button or by dropping files on the node, several at a time
+  - Upload with a button, by dropping files on the node, or by pasting with ctrl+v
+    or `Paste Image` in the node menu, several at a time
   - Prev / next arrows with a counter to step through the images of this node
   - Remove the selected image, or clear the node's whole set
   - Short image info right on the node: size, aspect ratio, format, colour mode, file size
@@ -503,7 +504,8 @@ This repository contains custom nodes for ComfyUI that extend functionality for 
   - The password is typed in a dialog and turned into a key that lives only in the running ComfyUI
     process. It is never written to the workflow, to a file, or to the log
   - A lock button forgets the key straight away; restarting ComfyUI forgets it too
-  - Add images with a button or by dropping them on the node, step through them, delete one
+  - Add images with a button, by dropping them on the node, or by pasting with ctrl+v
+    or `Paste Image` in the node menu; pasting into a locked vault asks for the password first
   - Encrypted thumbnails are stored alongside each image, so browsing does not decrypt full images
   - Short image info right on the node: size, aspect ratio, format, colour mode, file size
   - Adding an image never rewrites what is already in the file; deleting one leaves a gap that is

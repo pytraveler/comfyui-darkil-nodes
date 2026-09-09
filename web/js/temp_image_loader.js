@@ -6,6 +6,7 @@ import {
     buildInfoWidget,
     clearImagePreview,
     getWidget,
+    installPaste,
     pickImageFiles,
     randomId,
 } from "./image_loader_ui.js";
@@ -299,6 +300,7 @@ app.registerExtension({
             node.addWidget("button", "upload image(s)", null, () => {
                 pickImageFiles(files => uploadFiles(node, files));
             });
+            installPaste(node, files => uploadFiles(node, files));
 
             setLocaleSetting(node);
 

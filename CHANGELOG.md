@@ -14,6 +14,24 @@ registry, which is a separate workflow and does not need a tag.
 
 Dates are the dates the version was published. Newest first.
 
+## 0.4.1 - 2026-09-09
+
+### Fixed
+
+- **Pasting a picture into the image loaders.** Neither ctrl+v nor `Paste Image` in
+  the node menu did anything, and the two failed for reasons that only look like one.
+  ComfyUI hands a pasted image to `pasteFiles` on the node, and neither loader had
+  one, so the keystroke and the menu entry had nothing to call - the menu entry is in
+  fact shown only for a node that has that function, which is why it was not there at
+  all. Separately, the frontend decides *which* node a paste goes to by asking whether
+  it is an image node, and a node counts as one only while it is already showing a
+  picture. So even with the handler installed, pasting into an empty loader would have
+  quietly created a fresh `Load Image` beside it. Both are now set the way the stock
+  loader sets them. Pasting into a locked vault asks for the password rather than
+  refusing, the same as the add button does, and since the browser calls every pasted
+  image `image.png`, it is renamed to `pasted_<date>_<time>.png` so a bucket filled by
+  pasting is still readable.
+
 ## 0.4.0 - 2026-09-08
 
 ### Added

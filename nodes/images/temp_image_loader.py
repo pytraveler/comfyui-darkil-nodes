@@ -56,6 +56,10 @@ Widgets and buttons:
 - **remove**: delete the selected image from the bucket.
 - **clear**: delete every image of this bucket.
 
+Images can also be dropped onto the node, or pasted into it with ctrl+v or the
+`Paste Image` entry in the node menu. A pasted picture arrives from the browser
+named `image.png`, so it is renamed to `pasted_<date>_<time>.png` on the way in.
+
 Outputs:
 1. **image** - the decoded image, same conventions as the stock loader (EXIF rotation
    applied, animated files stacked into a batch).

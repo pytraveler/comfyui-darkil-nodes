@@ -335,3 +335,43 @@ export function askText({ title, message = "", value = "", placeholder = "" } = 
         field.select();
     });
 }
+
+export function namePastedFile(file) {
+    if (!file || !/^(image|pasted-image)\.[a-z0-9]+$/i.test(file.name || "")) {
+        return file;
+    }
+    const ext = (file.name.split(".").pop() || "png").toLowerCase();
+    const now = new Date();
+    const pad = (n, width) => String(n).padStart(width, "0");
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1, 2)}${pad(now.getDate(), 2)}`
+        + `_${pad(now.getHours(), 2)}${pad(now.getMinutes(), 2)}${pad(now.getSeconds(), 2)}`;
+    try {
+        return new File([file], `pasted_${stamp}.${ext}`, {
+            type: file.type,
+            lastModified: file.lastModified,
+        });
+    } catch (e) {
+        return file;
+    }
+}
+
+export function installPaste(node, onFiles) {
+    node.previewMediaType = "image";
+
+    const handler = function (files) {
+        const list = Array.from(files || [])
+            .filter(f => f && typeof f.type === "string" && f.type.startsWith("image/"))
+            .map(namePastedFile);
+        if (!list.length) return false;
+        onFiles(list);
+        return true;
+    };
+    node.pasteFiles = handler;
+
+    const origOnRemoved = node.onRemoved;
+    node.onRemoved = function () {
+        const ret = origOnRemoved?.apply(this, arguments);
+        if (this.pasteFiles === handler) this.pasteFiles = undefined;
+        return ret;
+    };
+}
