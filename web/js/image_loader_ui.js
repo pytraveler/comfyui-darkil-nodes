@@ -255,9 +255,11 @@ export function askPassword({ title, message = "", confirm = false, error = "" }
 
         const onKey = (e) => {
             if (e.key === "Escape") {
+                e.preventDefault();
                 e.stopPropagation();
                 close(null);
             } else if (e.key === "Enter" && overlay.contains(document.activeElement)) {
+                e.preventDefault();
                 e.stopPropagation();
                 submit();
             }
@@ -318,8 +320,12 @@ export function askText({ title, message = "", value = "", placeholder = "" } = 
             resolve(result);
         };
         const onKey = (e) => {
-            if (e.key === "Escape") { e.stopPropagation(); close(null); }
-            else if (e.key === "Enter" && overlay.contains(document.activeElement)) {
+            if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                close(null);
+            } else if (e.key === "Enter" && overlay.contains(document.activeElement)) {
+                e.preventDefault();
                 e.stopPropagation();
                 close(field.value.trim() || null);
             }

@@ -38,7 +38,9 @@ class MultiToggles:
   2. **as_string** – a human-readable string joining the selections using `delimiter`. If `last_word` is set and more than one item is selected, it inserts `last_word` before the final element (e.g., “a, b, and c”).
   3. **❓help** – this help description.
 
-UI configuration (via node PROPERTIES):
+Use **Edit list…** to change the options on the node.
+
+Node properties:
 - **text_for_toggles** – defines toggle options as a semicolon (`;`) or pipe (`|`) separated list of labels, optionally using `label::value` pairs.
 - **is_radio_toggles** – when enabled, toggles behave like radio buttons (only one can be active).
 - **trim_values** – trims whitespace from toggle values before processing.

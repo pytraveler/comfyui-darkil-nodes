@@ -337,14 +337,14 @@ async function doLock(node) {
     forgetContents(node);
 }
 
-async function addFiles(node, files) {
+export async function addFiles(node, files) {
     const list = Array.from(files || []).filter(f => f && f.type.startsWith("image/"));
-    if (!list.length) return;
+    if (!list.length) return false;
 
     const s = state(node);
     if (!s.status.unlocked) {
         await doUnlock(node);
-        if (!state(node).status.unlocked) return;
+        if (!state(node).status.unlocked) return false;
     }
 
     const body = new FormData();
@@ -369,6 +369,7 @@ async function addFiles(node, files) {
             for (const bad of data.failed || []) {
                 console.warn(`[darkilNodes] vault rejected: ${bad.name} - ${bad.error}`);
             }
+            return !!first;
         }
     } catch (e) {
         s.error = String(e?.message || e);
@@ -376,6 +377,7 @@ async function addFiles(node, files) {
         s.loading = false;
         node.setDirtyCanvas(true, true);
     }
+    return false;
 }
 
 async function removeCurrent(node) {

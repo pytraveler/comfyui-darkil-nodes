@@ -3,90 +3,25 @@ import { setLocaleSetting } from "./utils.js";
 import { attachSyntaxEditor } from "./prompt_builder_editor.js";
 import { RESERVED_NAMES } from "./prompt_builder_grammar.js";
 import { getStrings } from "./prompt_builder_i18n.js";
+import { askText } from "./image_loader_ui.js";
 
 const NODE_NAME = "darkilPromptBuilder";
 const CACHE_KEY = "cachedValues";
 const TOGGLE_KEY = "promptVisible";
 const EXTRA_TOGGLE_KEY = "extraActive";
 const TEXT_TOGGLE_KEY = "promptTextActive";
+const PRESETS_PROPERTY = "darkil_prompt_presets";
 
-const SWITCHBAR_H = 26;
-const SWITCHBAR_PAD = 8;
+const CONTROL_STYLE = "height:22px;border:1px solid var(--border-color,#505050);border-radius:4px;"
+    + "background:var(--comfy-input-bg,#292929);color:var(--input-text,#ddd);font:11px sans-serif;";
 
-
-function ignoreInjectedWidth(w) {
-    Object.defineProperty(w, "width", { configurable: true, get() {}, set() {} });
-    return w;
-}
-
-
-function roundRectPath(ctx, x, y, w, h, r) {
-    const rr = Math.max(0, Math.min(r, h / 2, w / 2));
-    ctx.beginPath();
-    ctx.moveTo(x + rr, y);
-    ctx.arcTo(x + w, y, x + w, y + h, rr);
-    ctx.arcTo(x + w, y + h, x, y + h, rr);
-    ctx.arcTo(x, y + h, x, y, rr);
-    ctx.arcTo(x, y, x + w, y, rr);
-    ctx.closePath();
-}
-
-
-function drawSwitchBar(ctx, width, y, height, defs, states) {
-    const pad = SWITCHBAR_PAD;
-    const usableW = Math.max(0, width - 2 * pad);
-    const cellW = defs.length ? usableW / defs.length : usableW;
-    const centerY = y + height / 2;
-    const trackW = 24;
-    const trackH = 13;
-    const knobR = trackH / 2 - 2;
-    const gap = 6;
-    const secondary = window.LiteGraph?.WIDGET_SECONDARY_TEXT_COLOR || "#9aa5b1";
-
-    ctx.save();
-    roundRectPath(ctx, pad, y + 3, usableW, height - 6, 6);
-    ctx.fillStyle = "rgba(255,255,255,0.045)";
-    ctx.fill();
-
-    ctx.font = "11px sans-serif";
-    ctx.textBaseline = "middle";
-    ctx.textAlign = "left";
-    for (let i = 0; i < defs.length; i++) {
-        const def = defs[i];
-        const on = !!states[def.key];
-        const cellX = pad + i * cellW;
-        const labelW = ctx.measureText(def.label).width;
-        const groupW = trackW + gap + labelW;
-        const gx = cellX + Math.max(4, (cellW - groupW) / 2);
-
-        roundRectPath(ctx, gx, centerY - trackH / 2, trackW, trackH, trackH / 2);
-        if (on) { ctx.globalAlpha = 0.5; ctx.fillStyle = def.color; }
-        else { ctx.globalAlpha = 1; ctx.fillStyle = "#3a3f47"; }
-        ctx.fill();
-        ctx.globalAlpha = 1;
-
-        const knobX = on ? gx + trackW - trackH / 2 : gx + trackH / 2;
-        ctx.beginPath();
-        ctx.arc(knobX, centerY, knobR, 0, Math.PI * 2);
-        ctx.fillStyle = on ? "#eef2f6" : "#8a9199";
-        ctx.fill();
-
-        ctx.fillStyle = on ? def.color : secondary;
-        ctx.fillText(def.label, gx + trackW + gap, centerY + 0.5);
-    }
-    ctx.restore();
-}
-
-
-function switchCellAt(localX, localY, width, height, count) {
-    if (localY < 0 || localY > height || count <= 0) return -1;
-    const pad = SWITCHBAR_PAD;
-    const usableW = Math.max(0, width - 2 * pad);
-    if (localX < pad || localX > pad + usableW) return -1;
-    const cellW = usableW / count;
-    if (cellW <= 0) return -1;
-    const idx = Math.floor((localX - pad) / cellW);
-    return (idx < 0 || idx >= count) ? -1 : idx;
+function makeButton(label, action) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.style.cssText = CONTROL_STYLE + "cursor:pointer;padding:0 6px;";
+    button.onclick = action;
+    return button;
 }
 
 
@@ -118,7 +53,8 @@ function showToast(detail, severity = "warn") {
 
 function getCache(widget) {
     try {
-        return JSON.parse(widget?.value ?? "{}");
+        const values = JSON.parse(widget?.value ?? "{}");
+        return values && typeof values === "object" && !Array.isArray(values) ? values : {};
     }
     catch (e) {
         console.warn("Bad cache JSON – resetting.");
@@ -377,7 +313,7 @@ const widgetFactories = {
     },
     toggle(node, p) {
         const opts = {};
-        const def = stringToBoolean(p.value) || stringToBoolean(p.default) || false;
+        const def = stringToBoolean(p.value === "" ? p.default : p.value);
         const w = node.addWidget("toggle", p.name, def,
             v => {
                 // Write value to cache
@@ -436,6 +372,29 @@ function createDynamicWidget(node, placeholder) {
     return w;
 }
 
+function savePlaceholderValue(widget, placeholder, cache) {
+    let value = Object.hasOwn(cache, widget.name) ? cache[widget.name] : widget.value;
+    if (widget.type === "combo") {
+        const options = placeholder.value.split(";").map(option => option.trim()).filter(Boolean);
+        if (JSON.stringify(widget.options.values) !== JSON.stringify(options)) widget.options.values = options;
+        if (!options.includes(value)) value = options.includes(placeholder.default) ? placeholder.default : (options[0] ?? "");
+    } else if (["number", "slider", "knob"].includes(widget.type)) {
+        const parse = widget.options.precision === 0 ? text => parseInt(text) : parseFloat;
+        const min = parse(placeholder.value);
+        const max = parse(placeholder.default);
+        if (Number.isFinite(min)) widget.options.min = min;
+        else delete widget.options.min;
+        if (Number.isFinite(max)) widget.options.max = max;
+        else delete widget.options.max;
+        if (typeof value !== "number" || !Number.isFinite(value)) value = widget.value;
+        if (Number.isFinite(min)) value = Math.max(value, min);
+        if (Number.isFinite(max)) value = Math.min(value, max);
+    } else if (widget.type === "toggle") {
+        value = stringToBoolean(value);
+    }
+    widget.value = cache[widget.name] = value;
+}
+
 
 app.registerExtension({
     name: `darkil_nodes_text.${NODE_NAME}`,
@@ -466,6 +425,12 @@ app.registerExtension({
             let promptShown = true;
             let applyingSize = false;
             let editorInitialized = false;
+
+            const origOnRemoved = this.onRemoved;
+            this.onRemoved = function () {
+                syntaxEditor?.destroy();
+                return origOnRemoved?.apply(this, arguments);
+            };
 
             // Persist the editor height in node.properties so it survives a reload.
             // Single writer: only a real user resize (after init) records the height —
@@ -517,9 +482,6 @@ app.registerExtension({
                 _this_node.setDirtyCanvas(true, true);
             }
 
-            // Compact inline switch bar — replaces the three full-width toggle
-            // widgets ("Prompt visible", "Prompt enabled", "Extra enabled") with a
-            // single row of three switches so they read as one distinct control.
             const switchStates = {
                 [TOGGLE_KEY]: true,
                 [TEXT_TOGGLE_KEY]: true,
@@ -530,68 +492,173 @@ app.registerExtension({
                 try { return app.ui.settings.getSettingValue("Comfy.Locale") || "en"; } catch (e) { return "en"; }
             }
 
-            function buildSwitchDefs(locale) {
-                const s = getStrings(locale).ui.switches;
-                return [
-                    { key: TOGGLE_KEY, label: s.view, color: "#4aa3df", onToggle: v => turnPromptWidgetVisible(v) },
-                    { key: TEXT_TOGGLE_KEY, label: s.main, color: "#5bbf6a" },
-                    { key: EXTRA_TOGGLE_KEY, label: s.extra, color: "#e0913a" },
-                ];
+            const labels = getStrings(currentLocale()).ui;
+            const controls = document.createElement("div");
+            controls.style.cssText = "display:flex;flex-direction:column;justify-content:center;gap:4px;width:100%;height:100%;";
+            const switchRow = document.createElement("div");
+            switchRow.style.cssText = "display:flex;gap:4px;";
+            const switchButtons = new Map();
+            const defs = [
+                [TOGGLE_KEY, labels.switches.view, "#4aa3df"],
+                [TEXT_TOGGLE_KEY, labels.switches.main, "#5bbf6a"],
+                [EXTRA_TOGGLE_KEY, labels.switches.extra, "#e0913a"],
+            ];
+            for (const [key, label] of defs) {
+                const button = makeButton(label, () => setSwitch(key, !switchStates[key]));
+                button.style.flex = "1";
+                switchRow.appendChild(button);
+                switchButtons.set(key, button);
             }
 
-            let switchDefs = buildSwitchDefs(currentLocale());
+            function updateSwitchButtons() {
+                for (const [key, , color] of defs) {
+                    const button = switchButtons.get(key);
+                    button.setAttribute("aria-pressed", String(switchStates[key]));
+                    button.style.color = switchStates[key] ? color : "";
+                    button.style.borderColor = switchStates[key] ? color : "";
+                }
+            }
 
-            const switchBar = {
-                name: "_spb_switchbar",
-                type: "custom",
-                value: "",
-                serialize: false,
-                _localeKey: currentLocale(),
-                computeSize(width) { return [width, SWITCHBAR_H]; },
-                draw(ctx, node, widgetWidth, widgetY, height) {
-                    this.last_y = widgetY;
-                    this.last_width = widgetWidth;
-                    const loc = currentLocale();
-                    if (loc !== this._localeKey) { this._localeKey = loc; switchDefs = buildSwitchDefs(loc); }
-                    drawSwitchBar(ctx, widgetWidth, widgetY, SWITCHBAR_H, switchDefs, switchStates);
-                },
-                mouse(event, pos, node) {
-                    const type = event.type || "";
-                    if (!type.endsWith("down")) return false;
-                    const width = this.last_width || node.size[0];
-                    const localY = pos[1] - (this.last_y ?? 0);
-                    const idx = switchCellAt(pos[0], localY, width, SWITCHBAR_H, switchDefs.length);
-                    if (idx < 0) return false;
-                    const def = switchDefs[idx];
-                    const nv = !switchStates[def.key];
-                    switchStates[def.key] = nv;
-                    writeWidgetCacheValue(getHiddenWidgetFromNode(node), def.key, nv);
-                    if (def.onToggle) def.onToggle(nv);
-                    node.setDirtyCanvas(true, true);
-                    return true;
-                },
-            };
+            function setSwitch(key, value) {
+                switchStates[key] = value;
+                writeWidgetCacheValue(hidden_widget, key, value);
+                updateSwitchButtons();
+                if (key === TOGGLE_KEY) turnPromptWidgetVisible(value);
+                _this_node.setDirtyCanvas(true, true);
+                _this_node.graph?.change();
+            }
 
-            this.widgets.push(ignoreInjectedWidth(switchBar));
-            writeWidgetCacheValue(hidden_widget, TOGGLE_KEY, switchStates[TOGGLE_KEY]);
-            writeWidgetCacheValue(hidden_widget, TEXT_TOGGLE_KEY, switchStates[TEXT_TOGGLE_KEY]);
-            writeWidgetCacheValue(hidden_widget, EXTRA_TOGGLE_KEY, switchStates[EXTRA_TOGGLE_KEY]);
+            function presets() {
+                const list = _this_node.properties?.[PRESETS_PROPERTY];
+                return Array.isArray(list)
+                    ? list.filter(p => typeof p?.name === "string" && p.values && typeof p.values === "object")
+                    : [];
+            }
+
+            const presetRow = document.createElement("div");
+            presetRow.style.cssText = "display:flex;gap:4px;align-items:center;";
+            const presetPicker = document.createElement("select");
+            presetPicker.setAttribute("aria-label", labels.presets.choose);
+            presetPicker.style.cssText = CONTROL_STYLE + "flex:1;min-width:0;";
+
+            const apply = makeButton(labels.presets.apply, () => {
+                const preset = presets().find(p => p.name === presetPicker.value);
+                if (!preset) return;
+                initValues();
+                const cache = getCache(hidden_widget);
+                for (const widget of _this_node.widgets) {
+                    if (!widget._spb_dynamic || !Object.hasOwn(preset.values, widget.name)) continue;
+                    const value = preset.values[widget.name];
+                    if (typeof value !== typeof widget.value) continue;
+                    if (widget.type === "combo" && !widget.options.values.includes(value)) continue;
+                    cache[widget.name] = value;
+                }
+                for (const key of [TEXT_TOGGLE_KEY, EXTRA_TOGGLE_KEY]) {
+                    if (typeof preset.values[key] === "boolean") switchStates[key] = cache[key] = preset.values[key];
+                }
+                setCache(hidden_widget, cache);
+                updateDynamicWidgets(_this_node);
+                updateSwitchButtons();
+                _this_node.graph?.change();
+            });
+            const save = makeButton(labels.presets.save, async () => {
+                const name = await askText({ title: labels.presets.name, message: labels.presets.hint, value: presetPicker.value });
+                if (!name || !_this_node.graph) return;
+                const values = Object.fromEntries(_this_node.widgets.filter(w => w._spb_dynamic).map(w => [w.name, w.value]));
+                values[TEXT_TOGGLE_KEY] = switchStates[TEXT_TOGGLE_KEY];
+                values[EXTRA_TOGGLE_KEY] = switchStates[EXTRA_TOGGLE_KEY];
+                const list = presets();
+                const index = list.findIndex(p => p.name === name);
+                if (index < 0) list.push({ name, values });
+                else list[index] = { name, values };
+                (_this_node.properties ??= {})[PRESETS_PROPERTY] = list;
+                refreshPresets(name);
+                _this_node.graph.change();
+            });
+            const remove = makeButton(labels.presets.remove, () => {
+                _this_node.properties[PRESETS_PROPERTY] = presets().filter(p => p.name !== presetPicker.value);
+                refreshPresets();
+                _this_node.graph?.change();
+            });
+            function updatePresetButtons() {
+                apply.disabled = remove.disabled = !presetPicker.value;
+            }
+            function refreshPresets(selected = "") {
+                presetPicker.replaceChildren(new Option(labels.presets.choose, ""));
+                for (const p of presets()) presetPicker.add(new Option(p.name, p.name));
+                presetPicker.value = selected;
+                updatePresetButtons();
+            }
+            presetPicker.onchange = updatePresetButtons;
+            presetRow.append(presetPicker, apply, save, remove);
+            controls.append(switchRow, presetRow);
+            const switchBar = this.addDOMWidget("_spb_switchbar", "controls", controls, { serialize: false, hideOnZoom: false });
+            switchBar.serialize = false;
+            switchBar.computeLayoutSize = () => ({ minHeight: 50, maxHeight: 50, minWidth: 0 });
+            setCache(hidden_widget, switchStates);
+            updateSwitchButtons();
+            refreshPresets();
             
             if (!this._spb_dynamicNames) {
                 this._spb_dynamicNames = new Set();
             }
 
-            function connectOrAddInput(node, widget, i_type) {
-                if (!node || !widget || !widget.name || !i_type) return ;
-                for (let i = node.inputs.length - 1; i >= 0; i--) {
-                    if (node.inputs[i] && node.inputs[i].widget?.name === widget.name) {
-                        if (node.inputs[i].widget._spb_dynamic !== true) {
-                            node.inputs[i].widget = widget;
-                            return widget;
-                        }
+            function variableSocket(name) {
+                return _this_node.inputs.find(input => input.name === name);
+            }
+
+            function compatibleInput(input, type) {
+                if (input?.link == null) return true;
+                const graph = _this_node.graph;
+                const link = graph?.getLink?.(input.link) ?? graph?.links?.[input.link];
+                const sourceType = link?.resolve?.(graph)?.output?.type ?? link?.type ?? input.type;
+                return LiteGraph.isValidConnection(sourceType, type);
+            }
+
+            function syncPlaceholderInput(node, widget, placeholder) {
+                const index = node.findInputSlot(widget.name);
+                if (!placeholder.use_input) {
+                    if (index >= 0) node.removeInput(index);
+                    return;
+                }
+                const type = mapInputsType(placeholder.type);
+                if (index < 0) {
+                    node.addInput(widget.name, type, { widget });
+                    return;
+                }
+                const input = node.inputs[index];
+                if (input.type !== type && !compatibleInput(input, type)) node.disconnectInput(index);
+                input.type = type;
+                input.widget = widget;
+                input._widget = widget;
+            }
+
+            function prepareVariableEdit(current, result) {
+                const cache = getCache(hidden_widget);
+                const widget = _this_node.widgets.find(w => w._spb_dynamic && w.name === current.name);
+                if (result.name !== current.name) {
+                    const input = variableSocket(current.name);
+                    if (input) input.name = result.name;
+                    if (widget) {
+                        widget.name = result.name;
+                        widget._spb_placeholderType = null;
+                    }
+                    _this_node._spb_dynamicNames.delete(current.name);
+                    if (Object.hasOwn(cache, current.name)) cache[result.name] = cache[current.name];
+                    delete cache[current.name];
+                    for (const preset of presets()) {
+                        if (!Object.hasOwn(preset.values, current.name)) continue;
+                        preset.values[result.name] = preset.values[current.name];
+                        delete preset.values[current.name];
                     }
                 }
-                return node.addInput(widget.name, i_type, {widget: widget});
+                const kind = mapWidgetType(result.type);
+                const changedValue = result.value !== current.value || result.def !== current.def;
+                if (kind !== mapWidgetType(current.type) || (changedValue && ["string", "toggle", "combo"].includes(kind))) {
+                    delete cache[result.name];
+                    if (widget) widget._spb_placeholderType = null;
+                }
+                setCache(hidden_widget, cache);
             }
 
             function updateDynamicWidgets(node) {
@@ -676,63 +743,18 @@ app.registerExtension({
 
                 // Add missing widgets for placeholders.
                 allPlaceholders.forEach(p => {
-                    const exists = node.widgets.find(w => w.name === p.name && w._spb_dynamic);
-                    if (exists) {
-                        if (exists.type === "combo") {
-                            const new_values = p.value.split(";").map(v => v.trim()).filter(v => v.length > 0);
-                            const old_values = exists.options.values;
-                            try {
-                                if (JSON.stringify(new_values) !== JSON.stringify(old_values)) exists.options.values = new_values;
-                            } catch (error) {
-                                console.log(error);
-                            }
-                        } else if (["number", "slider", "knob"].includes(exists.type)) {
-                            exists.options.min = exists.options.precision === 0 ? parseInt(p.value) : parseFloat(p.value);
-                            exists.options.max = exists.options.precision === 0 ? parseInt(p.default) : parseFloat(p.default);
-                            if (isNaN(exists.options.min)) {
-                                delete exists.options.min;
-                            } else {
-                                if (exists.options.min > exists.value) {
-                                    cache[exists.name] = exists.options.min;
-                                    exists.value = exists.options.min;
-                                }
-                                
-                            }
-                            if (isNaN(exists.options.max)) {
-                                delete exists.options.max;
-                            } else {
-                                if (exists.options.max < exists.value) {
-                                    cache[exists.name] = exists.options.max;
-                                    exists.value = exists.options.max;
-                                }
-                            }
-                        }
-                        
-                        if (exists.name in cache) exists.value = cache[exists.name];
-                        
-                        const i_type = mapInputsType(p.type);
-                        const found_input_slot = node.findInputSlot(exists.name);
-                        if (p.use_input === false && found_input_slot !== -1) {    
-                            node.removeInput(found_input_slot);       
-                        } else if (p.use_input === true && found_input_slot === -1) {
-                            connectOrAddInput(node, exists, i_type);
-                        }
-                        return ;
+                    let widget = node.widgets.find(w => w.name === p.name && w._spb_dynamic);
+                    if (widget && widget._spb_placeholderType !== p.type) {
+                        node.removeWidget(widget);
+                        widget = null;
                     }
-
-                    const i_type = mapInputsType(p.type);
-                    const w = createDynamicWidget(node, p);
+                    if (!widget) {
+                        widget = createDynamicWidget(node, p);
+                        widget._spb_placeholderType = p.type;
+                    }
                     node._spb_dynamicNames.add(p.name);
-                    if (w) {
-                        // Restore a previously saved value instead of discarding it (incl. saved 0 / "" / false).
-                        if (w.name in cache) w.value = w.type === "toggle" ? stringToBoolean(cache[w.name]) : cache[w.name];
-                        else cache[w.name] = w.value;
-                    }
-
-                    if (p.use_input === true && w) {
-                        connectOrAddInput(node, w, i_type);
-                    }
-
+                    savePlaceholderValue(widget, p, cache);
+                    syncPlaceholderInput(node, widget, p);
                 });
 
                 reconcileToggleGroups(node, cache);
@@ -782,13 +804,14 @@ app.registerExtension({
                         
                         setCache(hidden_widget, cache);
                         hidePromptWidgetIfNeed();
+                        updateSwitchButtons();
                     }
                 };
             }
             
             promptWidget.callback = (value) => {
                 initValues();
-                if (value) {
+                if (typeof value === "string") {
                     updateDynamicWidgets(_this_node);
                 }
             };
@@ -796,12 +819,22 @@ app.registerExtension({
 
             requestAnimationFrame(() => {
                 initValues();
+                refreshPresets();
                 updateDynamicWidgets(_this_node);
                 setLocaleSetting(_this_node);
                 try {
                     let locale = "en";
                     try { locale = app.ui.settings.getSettingValue("Comfy.Locale") || "en"; } catch (e) {}
-                    syntaxEditor = attachSyntaxEditor(_this_node, promptWidget, { locale });
+                    syntaxEditor = attachSyntaxEditor(_this_node, promptWidget, {
+                        locale,
+                        enableExtra: () => setSwitch(EXTRA_TOGGLE_KEY, true),
+                        notify: showToast,
+                        isActiveNode: () => (app.canvas?.graph || app.graph)?.getNodeById(_this_node.id) === _this_node,
+                        hasVariableLink: name => variableSocket(name)?.link != null,
+                        canEditVariable: (current, result) => !result.useInput || compatibleInput(variableSocket(current.name), mapInputsType(result.type)),
+                        prepareVariableEdit,
+                    });
+                    syntaxEditor.setVisible(promptShown);
                 } catch (e) {
                     console.warn("[PromptBuilder] syntax editor unavailable:", e);
                 }

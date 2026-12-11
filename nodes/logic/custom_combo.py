@@ -26,8 +26,8 @@ class CustomCombo:
     OUTPUT_NODE = False   
     OUTPUT_IS_LIST = (False, False,)
     
-    HELP_TEXT = """Select an option from a custom combo list defined in the node's PROPERTY `text_for_combo`. 
-Use ';' or '|' to separate multiple items. The chosen value is output as `str_selected`, 
+    HELP_TEXT = """Use **Edit list…** to change the options on the node. In the property `text_for_combo`,
+use ';' or '|' to separate multiple items. The chosen value is output as `str_selected`,
 and this help text appears on the second output (`❓help`)."""
 
     @classmethod

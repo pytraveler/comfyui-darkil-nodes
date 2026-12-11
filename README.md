@@ -9,13 +9,14 @@ This repository contains custom nodes for ComfyUI that extend functionality for 
 ### Text Processing Nodes
 
 #### 1. Variable builder [darkilNodes]
-![Variable builder](docs/images/node_var_build.png)
+![Variable Builder with connected variables and the expanded result](docs/images/node_var_build.png)
 - **Category**: darkilNodes/text
 - **Description**: Builds text variables from multiple inputs with configurable formatting.
 - **Features**:
   - Supports multiple input types (text, integers, floats)
   - Configurable separators and prefixes/suffixes
   - Conditional output based on input presence
+  - The template editor highlights expressions and inserts variables, fallbacks, conditions, and date/time shortcuts. Double-click an expression to edit its fields.
 - **Inputs**:
   - `switch` (BOOL): node active toggle
   - `out_val_by_switch` (BOOL): return if active
@@ -24,7 +25,7 @@ This repository contains custom nodes for ComfyUI that extend functionality for 
   - `INPUT_VAR` (STRING): other variables input
 
 #### 2. Advanced variable builder [darkilNodes]
-![Advanced variable builder](docs/images/node_adv_var_build.png)
+![Advanced Variable Builder editing a condition and a fallback](docs/images/node_adv_var_build.png)
 - **Category**: darkilNodes/text
 - **Description**: Advanced text variable builder with complex formatting options.
 - **Features**:
@@ -32,6 +33,7 @@ This repository contains custom nodes for ComfyUI that extend functionality for 
   - Configurable separators and prefixes/suffixes
   - Conditional output based on input presence
   - Customizable number formatting for integers and floats
+  - The same template editor offers variable names from builders connected to `INPUT_VAR` or `DYNAMIC_*` in the **Vars** menu.
 - **Inputs**:
   - `switch` (BOOL): node active toggle
   - `out_val_by_switch` (BOOL): return if active
@@ -44,8 +46,8 @@ This repository contains custom nodes for ComfyUI that extend functionality for 
   - `float_format` (STRING): Format string for floats
 
 #### 3. Dynamic prompt builder [darkilNodes]
-![Dynamic prompt builder 1](docs/images/node_prompt_build_1.png)
-![Dynamic prompt builder 2](docs/images/node_prompt_build_2.png)
+![Dynamic Prompt Builder with syntax highlighting, block actions and a saved preset](docs/images/node_prompt_build_1.png)
+![Dynamic Prompt Builder variable settings dialog](docs/images/node_prompt_build_2.png)
 - **Category**: darkilNodes/text
 - **Description**: Builds prompts from a small template language. Placeholders and toggle tags written in the prompt text spawn matching widgets on the node, so one prompt can be reconfigured live without editing the text.
 - **Features**:
@@ -55,6 +57,9 @@ This repository contains custom nodes for ComfyUI that extend functionality for 
   - **Comments** removed before processing: `// …`, `# …`, `/* … */`.
   - **Spaceless blocks** `{%spaceless%}…{%spaceless stop%}` collapse whitespace, and **formatting directives** (`lower`, `upper`, `title`, `sentence`, `trim`, `dedent`, `list`, `list_and`, …) transform the wrapped text and can be nested.
   - **Syntax-highlighting editor**: color highlighting, an *Insert* / *Vars* menu, caret-context hints, validation underlines, and keyboard autocomplete (EN/RU localized).
+  - **Blocks** wraps selected text in an optional section, creates Extra and Notes sections, and jumps to existing blocks. Adjacent blocks can be reordered, and an optional block can be turned into plain text.
+  - **Presets** save field values and output switches with the workflow. Apply a preset to restore its values for the same template.
+  - **Edit variable** opens when you double-click a variable declaration. The form shows the fields for its type, including numeric bounds and precision, combo options and the input socket. Renaming also updates references in the template.
   - **Compact switch bar**: three inline switches on one row — **EDITOR** (show/hide the editor), **PROMPT** (process the main prompt), **EXTRA** (process the extra block).
 - **Inputs**:
   - `prompt` (STRING, multiline): the prompt template with placeholders, tags, blocks and directives
@@ -110,13 +115,13 @@ This repository contains custom nodes for ComfyUI that extend functionality for 
 ### Logic Nodes
 
 #### 1. Multi toggles [darkilNodes]
-![Multi toggles 1](docs/images/node_multi_toggle_1.png)
-![Multi toggles 2](docs/images/node_multi_toggle_2.png)
+![Multi Toggles with single selection enabled](docs/images/node_multi_toggle_1.png)
+![Editing toggle labels and their output values](docs/images/node_multi_toggle_2.png)
 - **Category**: darkilNodes/logic
 - **Description**: Provides multiple toggle switches for selecting options.
 - **Features**:
-  - Configurable via node properties
-  - Supports radio button behavior
+  - **Edit list…** opens a dialog for editing the toggle options. Use `label::value` to give an option a separate label and output value.
+  - **Single selection** switches to radio behavior and keeps the most recently selected option.
   - Customizable delimiter and last word for string joining
 - **UI Configuration Properties**:
   - `text_for_toggles`: Defines toggle options (semicolon or pipe separated)
@@ -126,12 +131,12 @@ This repository contains custom nodes for ComfyUI that extend functionality for 
   - `delimiter`: String used to join items
 
 #### 2. Custom combo box [darkilNodes]
-![Custom combo box 1](docs/images/node_combo_1.png)
-![Custom combo box 2](docs/images/node_combo_2.png)
+![Custom Combo Box with the Edit list button](docs/images/node_combo_1.png)
+![Editing the combo options](docs/images/node_combo_2.png)
 - **Category**: darkilNodes/logic
 - **Description**: Allows selection from a custom combo list.
 - **Features**:
-  - Configurable via node properties
+  - **Edit list…** opens a dialog for editing the options.
   - Supports semicolon or pipe separated items
   - Outputs selected value and help text
 - **UI Configuration Properties**:
@@ -193,12 +198,15 @@ This repository contains custom nodes for ComfyUI that extend functionality for 
   - `unload_models`: Unloads previously loaded models from memory
 
 #### 7. Multi Set [darkilNodes]
-![Multi Set](docs/images/node_setget.png)
+![Multi Set and Multi Get sharing a group with string and integer slots](docs/images/node_setget.png)
 - **Category**: darkilNodes/logic
 - **Description**: Creates a named *group* that dynamically generates matching input and output slots.
 - **Features**:
   - Define a group name via widget; the name is kept unique across the graph.
   - When an input slot is connected, the node automatically creates a corresponding output slot with matching type and a generated name (`<type>_<index>`).
+  - Each pair can infer its type from a connection on either side. Disconnecting an input preserves the slot while a consumer remains connected.
+  - Choose **Convert to Multi Set/Get** on a link, or **Convert selected outputs to Multi Set/Get** on the canvas to group several outputs and keep their destinations. The Multi Set menu can create a paired Multi Get.
+  - The link release menu offers **Add Multi Set** from an output and **Add Multi Get…** with compatible group slots from an input.
   - Supports a wildcard placeholder pair that is always kept free for further connections; extra placeholders are removed automatically.
   - Works with both native Multi Set nodes and KJNodes `SetNode` (compatibility mode).
   - Propagates color changes to linked Get nodes.
@@ -231,16 +239,16 @@ This repository contains custom nodes for ComfyUI that extend functionality for 
 > are licensed under **GPL-3.0**. See `web/js/LICENSE.GPL-3.0.txt`.
 
 #### 10. Constant setter [darkilNodes]
-![Constant setter 1](docs/images/node_constant_setter_1.png)
-![Constant setter 2](docs/images/node_constant_setter_2.png)
-![Constant setter 3](docs/images/node_constant_setter_3.png)
+![Constant Setter with a slider and its settings button](docs/images/node_constant_setter_1.png)
+![Constant Setter numeric settings](docs/images/node_constant_setter_2.png)
+![Constant Setter combo settings](docs/images/node_constant_setter_3.png)
 - **Category**: darkilNodes/logic
 - **Description**: Sets a constant value of various types for use in workflows.
 - **Features**:
   - Supports multiple data types: STRING, INT, FLOAT, BOOLEAN, COMBO
   - Slider/Knob controls with configurable min/max ranges
   - Type conversion from input values
-  - Virtual node – does not affect prompt serialization
+  - **Configure constant…** opens a centered form for the data type, default value, numeric bounds and precision, combo options, and conversion input.
 - **UI Configuration Properties**:
   - `const_type`: Data type (STRING, INT, FLOAT (FLOAT2-FLOAT5), BOOLEAN, COMBO, SLIDER (SLIDER2-SLIDER5), KNOB (KNOB2-KNOB5))
   - `default_value`: Default constant value
@@ -249,13 +257,13 @@ This repository contains custom nodes for ComfyUI that extend functionality for 
   - `input_enable`: Enable input slot for value conversion
 
 #### 11. Any Switch [darkilNodes]
-![Any Switch](docs/images/node_switch_any.png)
+![Any Switch returning the second input with the first disabled](docs/images/node_switch_any.png)
 - **Category**: darkilNodes/logic
 - **Description**: Passes through the first input that is both connected and enabled. Tolerant like rgthree's Any Switch — it never errors when nothing is connected.
 - **Features**:
   - Dynamic `any_*` inputs — a new slot appears once the last one is filled; extra empty slots are trimmed automatically.
   - A per-input checkbox in the right column: uncheck it to skip that input without disconnecting the upstream node.
-  - Inputs are scanned top to bottom; the first enabled + connected one is returned. Falsy-but-valid values (`0`, empty string) still pass through.
+  - On current ComfyUI builds, enabled inputs are evaluated top to bottom until one produces a value. `0` and empty strings count as values. Branches used only by the switch run on demand.
   - If nothing qualifies, the node outputs `None` instead of raising.
   - Any-type input and output (`*`) — accepts and forwards any data type.
 - **Inputs**:
@@ -264,7 +272,7 @@ This repository contains custom nodes for ComfyUI that extend functionality for 
   - `value` (ANY): the first enabled + connected input (or `None`)
 
 #### 12. Show Any [darkilNodes]
-![Show Any](docs/images/node_show_any.png)
+![Show Any comparing text and images in A/B mode](docs/images/node_show_any.png)
 - **Category**: darkilNodes/logic
 - **Description**: A universal preview node that renders whatever is connected, chosen by the value's runtime type, and passes the value through unchanged on `value`.
 - **Features** — renders by detected type:
@@ -278,7 +286,9 @@ This repository contains custom nodes for ComfyUI that extend functionality for 
   - **Audio** — an HTML `<audio>` player.
   - **Markdown** — rendered markdown (choose **Markdown** in the `view` combo).
   - Text / JSON / markdown / image / video panels **fill the node** as it is resized.
-  - **History** - the last 20 values are kept per node, whatever their type.
+  - **History** keeps up to 20 values per node, including a pinned result.
+  - **Compare results** with `A` to pin a baseline and `A/B` to compare it with the result selected in history. Scrub the divider for images or read the additions and removals for text and JSON.
+  - **Use as reference** copies the selected image or batch item to a new or existing Temp loader, or to a configured Vault loader.
   - **The value survives a redraw.** Coming back to the browser tab, switching workflows, or anything else that makes the frontend rebuild the graph no longer blanks the node: the history is held outside the node, and the last value is written into the node itself, so it comes back after a page reload too. A value restored that way is labeled `restored` until the node runs again.
   - A new value never steals the view while an older one is on screen: the counter turns orange and `>|` goes back to the newest.
   - **Nothing has to leave with the workflow.** `x` in the bar forgets the saved copy along with the older entries, and the right-click menu has *forget the value saved in the workflow*, *forget it on every Show Any node* for the whole graph at once, and *stop keeping the value in the workflow*, after which the node saves nothing at all and its bar says `not saved`. That last one is the node property `showany_keep`, so the properties panel flips it too. The value on screen is left alone by all of them - that copy goes nowhere.
@@ -289,6 +299,17 @@ This repository contains custom nodes for ComfyUI that extend functionality for 
   - `source` (ANY, optional): the value to display
 - **Outputs**:
   - `value` (ANY): the input passed through unchanged
+
+#### 13. Case Of [darkilNodes]
+
+![Case Of matching a scene name and expanding a variable in the result](docs/images/node_case_of.png)
+
+Connect text, a number, a boolean or a combo value to `case_of`. The node compares values as text, using `true` and `false` for booleans. Add rules directly on the node and arrange them in priority order. The first matching rule supplies the result.
+
+- **Equals** matches the entire value. **Contains** searches for a substring. **Regex** searches with a Python regular expression. Use anchors such as `^item-\d+$` to match the entire value.
+- Connect Variable Builder, Advanced Variable Builder or Strings Joiner to `variable_1`, `variable_2`, and so on. Use one `name = value` assignment per line and `\n` as the Strings Joiner separator. String lists are accepted too. Later assignments overwrite earlier ones.
+- Use `{{name}}` in a rule result or in `default_value`. An undefined name expands to an empty string. `default_value` is used when no rule matches.
+- Choose STRING, INT, FLOAT, COMBO or BOOLEAN for the output. INT rounds down like Constant Setter. COMBO sends the resulting text to a combo input. BOOLEAN accepts `true/false`, `1/0`, `yes/no` and `on/off`.
 
 ### WAN Nodes
 
@@ -341,7 +362,7 @@ This repository contains custom nodes for ComfyUI that extend functionality for 
 
 #### 1. MiniMax H3 Multi Keyframe [darkilNodes]
 - **Category**: darkilNodes/minimax
-- **Description**: Replacement for the core 'MiniMax H3 Image to Video' node that anchors keyframes anywhere on the timeline instead of only at the first and the last frame. Returns the conditioning and the AV latent as the core node does, plus the model that carries the layout patch.
+- **Description**: Anchors a batch of keyframes at specified points of the MiniMax H3 timeline. Returns conditioning, an AV latent and a model.
 - **Requires**: a ComfyUI build with MiniMax H3 support (`comfy_extras/nodes_minimax_h3.py`, `comfy/ldm/minimax/model.py`).
 - **Features**:
   - `middle_frames` takes a batch of images, one anchor per image
@@ -350,8 +371,8 @@ This repository contains custom nodes for ComfyUI that extend functionality for 
   - anchors reach the text encoder as `<Picture N>` in temporal order, so the first picture is the earliest frame
   - `keyframe_noise_aug` sets the condition strength of every anchor; 0.999 is the core value, lower blends noise into the anchors
   - the first and the last anchor are laid out exactly where the core node puts them
-- **How it works**: the core path already carries a list of keyframes of any length - one condition segment per entry, one condition latent per entry - and only `PackedLayout` refuses an anchor other than frame 0 and the last frame. The temporal RoPE coordinate of a condition row is linear in the pixel frame index (`origin + 5/3 * index`, the 40 Hz RoPE over 24 fps video), and that single expression reproduces both core anchors exactly. The node builds the keyframe list with real indices and returns a model carrying an OUTER_SAMPLE wrapper, which installs a marker-gated `PackedLayout` patch for the duration of one sampling run and removes it in a `finally` block. Nothing is patched process wide, and keyframes without the marker - including those from other packs - are handed to the core code untouched.
-- **Wiring**: `clip`, `vae` and `model` come from the same places as for the core node, and the `model` output has to reach the sampler (the guider). Without it the run stops with the core error `only first/last keyframe anchors are supported` rather than quietly stacking every anchor on frame 0.
+- Current ComfyUI builds place the anchors through the same native layout as Add Guide for MiniMax H3. Older first/last-only H3 builds use a compatibility wrapper on the returned model during sampling.
+- Connect `clip`, `vae` and `model` as for the core node and pass the `model` output to the sampler or guider for compatibility across builds.
 - **Inputs**:
   - `model` (MODEL), `clip` (CLIP), `vae` (VAE)
   - `prompt`, `width`, `height`, `length`

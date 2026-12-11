@@ -14,6 +14,42 @@ registry, which is a separate workflow and does not need a tag.
 
 Dates are the dates the version was published. Newest first.
 
+## 0.5.0 - 2026-12-12
+
+### Added
+
+- **Case Of.** Add and reorder exact, substring and regular expression rules
+  on the node. It takes the first match, expands `{{name}}` in the result or
+  fallback, and returns STRING, INT, FLOAT, COMBO or BOOLEAN. Dynamic variable
+  inputs accept assignments from both Variable Builders and Strings Joiner.
+- **Dynamic Prompt Builder.** Save presets in the workflow, move or wrap
+  prompt blocks from the toolbar, and double-click a variable declaration to
+  edit its settings in a centered form.
+- **Variable Builder and Advanced Variable Builder.** Edit templates with
+  syntax highlighting and menus for connected variables, conditions and
+  fallbacks. Double-click an expression to edit its fields.
+- **Constant Setter, Multi Toggles and Custom Combo Box.** Edit settings and
+  option lists from centered dialogs on the nodes. Multi Toggles also has a
+  single-selection switch that keeps the last selected option.
+- **Show Any.** Pin a history item as A to compare text, JSON or images. Send a
+  selected image to a Temp or Vault loader with **Use as reference**.
+
+### Changed
+
+- **Multi Set/Get.** Convert existing wires or selected outputs into a Multi
+  Set/Get group while preserving their consumers. Add typed group slots from the
+  link-drop menu. Slot types follow their sources and consumers.
+- **Any Switch.** Requests enabled inputs lazily in order and stops as soon as
+  one produces a value. Disabled inputs are skipped.
+
+### Fixed
+
+- **MiniMax H3 Multi Keyframe.** Use native frame indices on current ComfyUI
+  builds. The layout wrapper remains available for older H3 builds.
+- **Constant Setter.** Restore the configured value and conversion input from
+  saved workflows, including older positional widget layouts.
+- Handle Enter and Escape in the active prompt or image loader dialog.
+
 ## 0.4.1 - 2026-09-09
 
 ### Fixed

@@ -1,39 +1,7 @@
-"""MiniMax H3 Multi Keyframe.
-
-The stock MiniMaxH3ImageToVideo node anchors two keyframes: pixel frame 0 and
-pixel frame frame_count - 1. The rest of the path is already written for a list
-of any length - the conditioning carries a list, model_base turns it into a
-list of cond latents, and the DiT lays out one cond segment per entry - but the
-packed layout refuses any other anchor:
-
-    comfy/ldm/minimax/model.py, PackedLayout.__init__
-    raise ValueError("only first/last keyframe anchors are supported")
-
-The temporal RoPE coordinate of a cond row is linear in the pixel frame index,
-at FRAME_RESCALE = 5/3 units per frame (40 Hz RoPE over 24 fps video):
-
-    cond_t = target_video_origin + FRAME_RESCALE * pixel_index
-
-That single expression reproduces both stock cases exactly: index 0 gives the
-origin, and index frame_count - 1 gives origin + sum(video t spans) -
-FRAME_RESCALE, which is the expression the stock code uses for the last frame
-(the sum of the video spans is exactly FRAME_RESCALE * frame_count).
-
-So this node builds the keyframe list with real frame indices and returns a
-model that installs a marker-gated PackedLayout patch for the duration of one
-sampling run. Keyframes without the marker are handed to the stock code
-untouched, and the patch is removed again in a finally block, so nothing stays
-patched process wide. The model output has to be wired into the sampler; if it
-is not, the stock ValueError above fires and the run stops instead of quietly
-stacking every keyframe on frame 0.
-
-Anchors between the first and the last frame are outside what H3 was trained on
-(the model ships t2va / i2va / fl2va / ref2va), so treat the middle frames as an
-experiment: keyframe_noise_aug is the knob that softens an anchor the model
-fights against.
-"""
+"""Build H3 keyframes and their prompt pictures in timeline order."""
 
 import contextlib
+import inspect
 import logging
 from typing import Any, Dict, List, Tuple
 
@@ -234,6 +202,10 @@ def _outer_sample_wrapper(executor, *args, **kwargs):
         return executor(*args, **kwargs)
 
 
+def _needs_layout_patch(module):
+    return "frame_count" in inspect.signature(module.PackedLayout.__init__).parameters
+
+
 class MiniMaxH3MultiKeyframe:
 
     DEFAULT_NODE_NAME = "MiniMaxH3MultiKeyframe"
@@ -242,7 +214,7 @@ class MiniMaxH3MultiKeyframe:
     def INPUT_TYPES(cls) -> Dict[str, Any]:
         return {
             "required": {
-                "model": ("MODEL", {"tooltip": "H3 diffusion model. The returned model carries the layout patch and has to reach the sampler"}),
+                "model": ("MODEL", {"tooltip": "H3 diffusion model. Connect the returned model to the sampler or guider for compatibility with older H3 builds"}),
                 "clip": ("CLIP",),
                 "vae": ("VAE",),
                 "prompt": ("STRING", {"multiline": True, "dynamicPrompts": True}),
@@ -271,11 +243,10 @@ class MiniMaxH3MultiKeyframe:
 Drop-in replacement for 'MiniMax H3 Image to Video' that anchors keyframes
 anywhere on the timeline, not only at the first and the last frame.
 
-Wiring: clip, vae and model come from the same places as for the stock node,
-and the 'model' output MUST reach the sampler (guider and scheduler). The
-layout patch that places the extra anchors rides on that model and only lives
-for the duration of one sampling run. Without it the run stops with the stock
-error 'only first/last keyframe anchors are supported'.
+Wiring: clip, vae and model come from the same places as for the stock node.
+Connect the 'model' output to the sampler or guider. Current H3 builds place
+the anchors natively. Older first/last-only H3 builds use a compatibility
+wrapper on the output model for the duration of sampling.
 
 middle_frames takes a batch of images: one anchor per image. middle_positions
 holds one value per image ('0.33, 0.66'), or stays empty for even spacing.
@@ -297,7 +268,7 @@ adds one cond segment to the packed sequence, about 1000 rows at 1344x768."""
               keyframe_noise_aug=0.999, first_frame=None, last_frame=None,
               middle_frames=None, **kwargs) -> Tuple[Any, Any, Any]:
 
-        _minimax_model_module()
+        use_legacy_layout = _needs_layout_patch(_minimax_model_module())
 
         latent, frame_count = _empty_av_latent(width, height, length)
 
@@ -337,7 +308,6 @@ adds one cond segment to the packed sequence, about 1000 rows at 1344x768."""
             images.append(resized)
             keyframes.append({
                 "resolved_frame_index": index,
-                FRAME_INDEX_KEY: index,
                 "image": resized,
             })
 
@@ -346,6 +316,8 @@ adds one cond segment to the packed sequence, about 1000 rows at 1344x768."""
 
         for kf in keyframes:
             kf["latent"] = vae.encode(kf.pop("image"))
+            if use_legacy_layout:
+                kf[FRAME_INDEX_KEY] = kf["resolved_frame_index"]
 
         cond = node_helpers.conditioning_set_values(cond, {
             "minimax_keyframes": keyframes,
@@ -353,17 +325,18 @@ adds one cond segment to the packed sequence, about 1000 rows at 1344x768."""
             "minimax_visual_cond_noise_aug": float(keyframe_noise_aug),
         })
 
-        patched_model = model.clone()
-        patched_model.remove_wrappers_with_key(
-            comfy.patcher_extension.WrappersMP.OUTER_SAMPLE, WRAPPER_KEY
-        )
-        patched_model.add_wrapper_with_key(
-            comfy.patcher_extension.WrappersMP.OUTER_SAMPLE, WRAPPER_KEY, _outer_sample_wrapper
-        )
+        if use_legacy_layout:
+            model = model.clone()
+            model.remove_wrappers_with_key(
+                comfy.patcher_extension.WrappersMP.OUTER_SAMPLE, WRAPPER_KEY
+            )
+            model.add_wrapper_with_key(
+                comfy.patcher_extension.WrappersMP.OUTER_SAMPLE, WRAPPER_KEY, _outer_sample_wrapper
+            )
 
         log.info(
             "[darkilNodes.MiniMaxH3MultiKeyframe] %d keyframe(s) at frames %s of %d",
             len(keyframes), [index for index, _, _ in ordered], frame_count
         )
 
-        return (cond, latent, patched_model)
+        return (cond, latent, model)

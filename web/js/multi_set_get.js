@@ -503,114 +503,64 @@ class darkilMultiSetNode extends LGraphNode {
         return this.widgets?.[0]?.value || ""
     }
 
-    // Connection handling – creates matching output slots on input connect
-    onConnectionsChange(slotType, slot, isChangeConnect, link_info) {
-        try {
-            const graph = this.graph;
-            const inp = this.inputs[slot];
-            const outp = this.outputs && this.outputs.length > slot ? this.outputs[slot] : undefined;
-            const isInputChanged = slotType === 1
-            const isOutputChanged = slotType === 2
-            const nodeName = this.name ?? this.type ?? this.id;
-            const showNodeUndefinedAlert = () => showAlert(
-                `Node '${nodeName}' ${isInputChanged ? "input" : "output"} undefined.`
-            )
-            const currentWidgetIsDummy = () => {return ["", "*"].includes(this.currentWidgetValue().trim()) && this.isInitialized};
+    onConnectionsChange(slotType, slot, connected, link) {
+        if (app.configuringGraph) return;
+        this.refreshPair(slot, { slotType, connected, link });
+    }
 
-            //On Disconnect
-            if (!isChangeConnect) {
-                if (isInputChanged) {
-                    // inp.type = "*";
-                    // inp.name = "*";
-                    outp.type = "*";
-                    outp.name = "*";
-                } 
-            }
+    refreshPair(slot, change) {
+        const graph = this.graph;
+        const input = this.inputs[slot];
+        const output = this.outputs[slot];
+        if (!graph || !input || !output) return;
 
-            //On Connect
-            if (isChangeConnect && link_info && graph) {
-                const resolved = link_info.resolve?.(graph);
-                const resolvedType = (resolved?.subgraphInput ?? resolved?.output)?.type;
+        const inputChange = change?.slotType === LiteGraph.INPUT;
+        const outputChange = change?.slotType === LiteGraph.OUTPUT;
+        const incoming = inputChange ? (change.connected ? change.link : null) : darkilGetLink(graph, input.link);
+        const outgoing = (output.links || []).map(id => darkilGetLink(graph, id)).filter(link =>
+            link && (!outputChange || change.connected || link.id !== change.link?.id));
+        if (outputChange && change.connected && change.link && !outgoing.includes(change.link)) outgoing.push(change.link);
 
-                if (isInputChanged) {
-                    if (resolvedType) {
-                        const baseName = `${resolvedType}_${slot + 1}`;  // TODO: make rename for all
-                        const baseNameInput = `${!getDisablePrefix() ? "Set_" : ""}${baseName}`;
-                        const baseNameOutput = `${slot + 1}_${resolvedType}`;
-                        
-                            if (currentWidgetIsDummy()){
-                                this.widgets[0].value = baseNameInput;
-                                this.title = baseNameInput;
-                            }
-                            
-                            this.validateName(graph);
-                            if (resolvedType !== "*") {
-                                inp.type = resolvedType;
-                                inp.name = baseName;
-                            }
-                            
-
-                            if (this.outputs?.[slot]?.type !== inp.type) {
-                                this.outputs[slot].type = inp.type;
-                                this.outputs[slot].name = baseNameOutput;
-                            }
-
-                            autoColor(this, resolvedType);
-                    } else {
-                        showNodeUndefinedAlert();
-                    }
-                } else if (isOutputChanged) {
-                    const linkOriginId = link_info.origin_id;
-                    const linkOriginSlot = link_info.origin_slot;
-
-                    const fromNode = graph._nodes.find(
-                        (n) => n.id == linkOriginId
-                    );
-                    
-
-                    if (linkOriginSlot >= 0 && fromNode?.inputs?.[linkOriginSlot] && outp) {
-                        const nodeType = fromNode.inputs[linkOriginSlot].type;
-                        const baseName = `${slot + 1}_${resolvedType}`;
-                        outp.type = nodeType;
-                        outp.name = baseName;
-                    } else {
-                        showNodeUndefinedAlert();
-                    }
-
-                }
-
-                // Guarantee a trailing empty slot pair for further connections
-                if (!(this.inputs.some((i) => [i.type, i.name].includes("*")))) {
-                    this.addInput("*", "*");
-                    this.addOutput("*", "*");
-                }
-
-
-                // Ensure only one free wildcard input‑output pair remains (skip pairs that are still linked)
-                const freePlaceholderIndices = this.inputs
-                    .map((inp, idx) => ({ inp, outp: this.outputs[idx], idx }))
-                    .filter(({ inp, outp }) =>
-                        inp.type === "*" && inp.name === "*"
-                        && (!inp.link || inp.link == null)                // input not connected
-                        && (!outp.links || outp.links.length === 0)       // output not connected
-                    )
-                    .map(({ idx }) => idx);
-                if (freePlaceholderIndices.length > 1) {
-                    // Keep the last free placeholder pair, remove earlier ones
-                    for (let i = freePlaceholderIndices.length - 2; i >= 0; i--) {
-                        const idx = freePlaceholderIndices[i];
-                        if (this.outputs[idx]) this.removeOutput(idx);
-                        this.removeInput(idx);
-                    }
-                    this.size = this.computeSize?.();
+        const consumers = outgoing.map(link => darkilLinkEndpointType(graph, link, false));
+        for (const getter of this.findGetters(graph)) {
+            for (const outputIndex of darkilGetterOutputsForPair(getter, this, slot)) {
+                for (const id of getter.outputs[outputIndex]?.links || []) {
+                    const link = darkilGetLink(getter.graph, id);
+                    if (link) consumers.push(darkilLinkEndpointType(getter.graph, link, false));
                 }
             }
-        } catch (e) {
-            console.error(`[darkilNodes] MultiSet onConnectionsChange error:`, e);
         }
-        
-        //Update either way
+
+        const occupied = !!incoming || outgoing.length > 0 || consumers.length > 0;
+        const source = incoming ? darkilLinkEndpointType(graph, incoming, true) : "*";
+        const target = consumers.find(type => type && type !== "*");
+        const type = source && source !== "*" ? source : (target || (occupied ? input.type : "*"));
+        const name = type === "*" ? "ANY" : type;
+        input.type = output.type = type;
+        input.name = occupied ? name + "_" + (slot + 1) : "*";
+        output.name = occupied ? (slot + 1) + "_" + name : "*";
+
+        if (occupied && !this.currentWidgetValue().trim() && this.isInitialized) {
+            this.widgets[0].value = (getDisablePrefix() ? "" : "Set_") + input.name;
+            this.title = this.widgets[0].value;
+            this.validateName(graph);
+            this.properties.previousName = this.widgets[0].value;
+        }
+
+        if (!darkilPairIsFree(this, this.inputs.length - 1)) {
+            this.addInput("*", "*");
+            this.addOutput("*", "*");
+        }
+        while (this.inputs.length > 1 && darkilPairIsFree(this, this.inputs.length - 1)
+            && darkilPairIsFree(this, this.inputs.length - 2)) {
+            this.removeOutput(this.outputs.length - 1);
+            this.removeInput(this.inputs.length - 1);
+        }
+
+        const colorType = this.inputs.find(input => input.type !== "*")?.type;
+        if (colorType) autoColor(this, colorType);
         this.update();
+        this.setDirtyCanvas(true, true);
     }
 
     // Ensure group name uniqueness among Set nodes in scope. Returns true if renamed.
@@ -717,17 +667,10 @@ class darkilMultiSetNode extends LGraphNode {
     update() {
         if (!this.graph || !this.isInitialized) return;
 
-        const getters = this.findGetters(this.graph);
-        getters.forEach((getter) => {
-            let inpIdx = 0;
-            for (const inp of this.inputs) {
-                // Skip wildcard types - don't propagate "*" to Get nodes
-                if (inp.type !== "*") {
-                    getter.setType(inp.type, inpIdx);
-                }
-                inpIdx++;
-            }
-        });
+        for (const getter of this.findGetters(this.graph)) {
+            if (getter.slotInfo) getter.setType();
+            else if (getter.findSetter() === this) getter.refreshOutputs();
+        }
 
         // Propagate group name change to getters that stored previous name
         if (this.widgets[0].value) {
@@ -775,16 +718,8 @@ class darkilMultiSetNode extends LGraphNode {
             {
                 content: "Add paired Get node",
                 callback: () => {
-                    const getNode = LiteGraph.createNode(DEFINE_GET_NODE_TYPE);
+                    const getNode = darkilCreateGetter(graph, name, [this.pos[0] + this.size[0] + 30, this.pos[1]]);
                     if (!getNode) return;
-                    getNode.pos = [this.pos[0] + this.size[0] + 30, this.pos[1]];
-                    graph.add(getNode);
-                    if (getNode.widgets?.[0] && name) {
-                        getNode.widgets[0].value = name;
-                        getNode.groupName = name;
-                        getNode.refreshOutputs?.();
-                        getNode.setColorsFromSetters?.();
-                    }
                     app.canvas.selectNode(getNode, false);
                     app.canvas.setDirty(true, true);
                 },
@@ -941,116 +876,27 @@ class darkilMultiGetNode extends LGraphNode {
         return outputType === "*" ? `ANY_${inputIndex}` : `${outputType || groupName}_${inputIndex}`
     }
 
-    // Re‑build all output slots based on current graph state
     refreshOutputs() {
-
-        const desired = [];
-
-        if (!this.groupName) {
-            // No group selected – clear all outputs
-            while (this.outputs.length) this.removeOutput(0);
-            return;
+        const setter = this.findSetter();
+        const inputs = setter ? darkilExposedSetInputs(setter) : [];
+        for (const [index, input] of inputs.entries()) {
+            const type = input?.type || "*";
+            const name = this.getOutputName(type, index + 1, this.groupName);
+            const output = this.outputs[index];
+            if (output) {
+                output.name = name;
+                output.type = type;
+            } else this.addOutput(name, type);
         }
-
-        const group = this.widgets[0].value;
-        
-        // Search in current graph first, then ancestors
-        const setterResult = darkilFindSetterByName(this.graph, group);
-        const setter = setterResult?.node;
-
-        if (setter) {
-            let relevantInputs = [];
-
-            if (setter.type === DEFINE_SET_NODE_TYPE) {
-                // Include all inputs including wildcard "*" to preserve existing connections
-                relevantInputs = [...setter.inputs];
-            } else if (setter.type === DEFINE_KJ_SET_NODE_TYPE) {
-                // Single‑slot node – use its first input slot
-                relevantInputs = [setter.inputs[0]];
-            }
-
-            let idx = 1;
-            for (const inp of relevantInputs) {
-                // Skip placeholder slots that are not connected and have "*" type
-                if (inp.type === "*" && inp.name === "*" && !inp.link) {
-                    continue;
-                }
-                const outName = this.getOutputName(inp?.type, idx, this.groupName);
-                const outType = inp?.type || "*";
-                desired.push({ name: outName, type: outType });
-                idx++;
-            }
-        }
-
-        const savedLinks = this.outputs.map(outp => ({
-            type: outp.type,
-            links: (outp.links || []).map(lnkId => {
-                const link = darkilGetLink(this.graph, lnkId);
-                if (!link) return null;
-                const targetNodeId = link.origin_id === this.id ? link.target_id : link.origin_id;
-                const targetSlot   = link.origin_id === this.id ? link.target_slot : link.origin_slot;
-                return { targetNodeId, targetSlot };
-            }).filter(Boolean)
-        }));
-
-        const restoreOldLinks = (node) => {
-            savedLinks.forEach((info, idx) => {
-                if (!info || !info.links?.length) return;
-                if (idx >= node.outputs.length) return;         
-                const out = node.outputs[idx];
-                // if ((out.links && out.links.length) || (out.type !== info.type && out.type !== "*")) return;
-                for (const { targetNodeId, targetSlot } of info.links) {
-                    const targetNode = node.graph.getNodeById?.(targetNodeId)
-                    if (!targetNode) continue; 
-                    node.connectSlots(node.outputs[idx], targetNode, targetNode.inputs[targetSlot]);
-                }
-            });
-        }
-
-        // Find longest common prefix between current outputs and desired list
-        let commonPrefixLength = 0;
-        const minLen = Math.min(this.outputs.length, desired.length);
-        while (
-            commonPrefixLength < minLen &&
-            this.outputs[commonPrefixLength].type === desired[commonPrefixLength].type &&
-            this.outputs[commonPrefixLength].name === desired[commonPrefixLength].name
-        ) {
-            commonPrefixLength++;
-        }
-
-        // If overlap matches completely, only adjust the tail (add/remove)
-        if (commonPrefixLength === minLen) {
-            // Append missing outputs
-            for (let i = this.outputs.length; i < desired.length; i++) {
-                const { name, type } = desired[i];
-                this.addOutput(name, type);
-            }
-
-            // Remove surplus trailing outputs
-            while (this.outputs.length > desired.length) {
-                this.removeOutput(this.outputs.length - 1);
-            }
-
-            restoreOldLinks(this);
-
-            this.size = this.computeSize?.();
-            return;
-        }
-
-        // Otherwise rebuild from scratch
-        while (this.outputs.length) this.removeOutput(0);
-        for (const { name, type } of desired) {
-            this.addOutput(name, type);
-        }
-
-        restoreOldLinks(this);
-
-        this.size = this.computeSize?.();
+        while (this.outputs.length > inputs.length) this.removeOutput(this.outputs.length - 1);
+        this.validateLinks();
+        this.size = this.computeSize();
+        this.setDirtyCanvas(true, true);
     }
 
     onConnectionsChange(slotType, slot, isChangeConnect, link_info) {
-        // No special handling needed; just ensure dangling links are removed
         this.validateLinks();
+        if (slotType === LiteGraph.OUTPUT) darkilUpdateSetterPair(this, slot);
     }
 
     setGroup(group) {
@@ -1065,22 +911,7 @@ class darkilMultiGetNode extends LGraphNode {
     }
 
     validateLinks() {
-        const node = this;
-        for (const outp of node.outputs) {
-            if (outp.type !== "*" && outp.links) {
-                outp.links.filter(
-                    (linkId) => {
-                        const link = darkilGetLink(node.graph, linkId);
-                        return (
-                            link &&
-                            !link.type.split(",").includes(outp.type) &&
-                            link.type !== "*"
-                        );
-                    }).forEach((linkId) => {
-                        node.graph.removeLink(linkId);
-                    });
-            }
-        }
+        darkilValidateGetterLinks(this);
     }
 
     setType(type, slot) {
@@ -1422,14 +1253,7 @@ class darkilMultiGetAIONode extends LGraphNode {
             const setterResult = darkilFindSetterByName(this.graph, group);
             const setter = setterResult?.node;
             if (!setter) continue;
-            let relevantInputs = [];
-            if (setter.type === DEFINE_SET_NODE_TYPE) {
-                relevantInputs = setter.inputs.filter(i => i.type !== "*" && i.name !== "*");
-                // relevantInputs = [...setter.inputs];
-            } else if (setter.type === DEFINE_KJ_SET_NODE_TYPE) {
-                // KJ‑Set - Single‑slot node
-                relevantInputs = [setter.inputs[0]];
-            }
+            const relevantInputs = darkilExposedSetInputs(setter);
             let idx = 1;
             for (const inp of relevantInputs) {
                 const outType = inp?.type || "*";
@@ -1476,6 +1300,8 @@ class darkilMultiGetAIONode extends LGraphNode {
                 for (const { targetNodeId, targetSlot } of info.links) {
                     const targetNode = node.graph.getNodeById?.(targetNodeId);
                     if (!targetNode) continue;
+                    const existing = darkilGetLink(node.graph, targetNode.inputs[targetSlot]?.link);
+                    if (existing?.origin_id === node.id && existing.origin_slot === newIdx) continue;
                     node.connectSlots(node.outputs[newIdx], targetNode, targetNode.inputs[targetSlot]);
                 }
             });
@@ -1527,25 +1353,12 @@ class darkilMultiGetAIONode extends LGraphNode {
     } 
 
     onConnectionsChange(slotType, slot, isChangeConnect, link_info) {
-        this.validateLinks();  
+        this.validateLinks();
+        if (slotType === LiteGraph.OUTPUT) darkilUpdateSetterPair(this, slot);
     }
 
     validateLinks() {
-        const node = this;
-        for (const outp of node.outputs) {
-            if (outp.type !== "*" && outp.links) {
-                outp.links.filter(
-                    linkId => {
-                        const link = darkilGetLink(node.graph, linkId);
-                        return (
-                            link &&
-                            !link.type.split(",").includes(outp.type) // &&
-                            // link.type !== "*"
-                        );
-                    }
-                ).forEach(linkId => node.graph.removeLink(linkId));
-            }
-        }
+        darkilValidateGetterLinks(this);
     }
 
     setType(type, slot) {
@@ -1731,6 +1544,227 @@ function darkilGetLink(graph, linkId) {
     return graph._links?.[linkId] ?? graph.links?.[linkId] ?? null;
 }
 
+function darkilLinkEndpointType(graph, link, origin) {
+    const resolved = link.resolve?.(graph);
+    if (origin) {
+        return (resolved?.subgraphInput ?? resolved?.output)?.type
+            ?? graph.getNodeById(link.origin_id)?.outputs[link.origin_slot]?.type;
+    }
+    return (resolved?.subgraphOutput ?? resolved?.input)?.type
+        ?? graph.getNodeById(link.target_id)?.inputs[link.target_slot]?.type;
+}
+
+function darkilPairIsFree(setter, index) {
+    const input = setter.inputs[index];
+    return input?.name === "*" && input.type === "*" && input.link == null && !setter.outputs[index]?.links?.length;
+}
+
+function darkilExposedSetInputs(setter) {
+    if (setter.type === DEFINE_KJ_SET_NODE_TYPE) return setter.inputs.slice(0, 1);
+    const last = setter.inputs.findLastIndex((_, index) => !darkilPairIsFree(setter, index));
+    return setter.inputs.slice(0, last + 1);
+}
+
+function darkilGetterOutputsForPair(getter, setter, inputIndex) {
+    if (getter.slotInfo) {
+        return getter.slotInfo.filter(info => info.inputIdx === inputIndex
+            && darkilFindSetterByName(getter.graph, info.groupName)?.node === setter).map(info => info.outputIdx);
+    }
+    return getter.findSetter() === setter ? [inputIndex] : [];
+}
+
+function darkilUpdateSetterPair(getter, outputIndex) {
+    if (app.configuringGraph) return;
+    const info = getter.slotInfo?.[outputIndex];
+    const setter = info ? darkilFindSetterByName(getter.graph, info.groupName)?.node : getter.findSetter();
+    const index = info?.inputIdx ?? outputIndex;
+    if (setter?.type !== DEFINE_SET_NODE_TYPE || setter.inputs[index]?.link != null) return;
+    requestAnimationFrame(() => {
+        if (setter.graph) setter.refreshPair(index);
+    });
+}
+
+function darkilValidateGetterLinks(getter) {
+    const graph = getter.graph;
+    if (!graph) return;
+    for (const output of getter.outputs) {
+        for (const linkId of [...(output.links || [])]) {
+            const link = darkilGetLink(graph, linkId);
+            if (!link) continue;
+            const target = darkilLinkEndpointType(graph, link, false);
+            if (target && !LiteGraph.isValidConnection(output.type, target)) graph.removeLink(linkId);
+        }
+    }
+}
+
+function darkilCreateGetter(graph, group, pos) {
+    const node = LiteGraph.createNode(DEFINE_GET_NODE_TYPE);
+    if (!node) return null;
+    node.pos = pos;
+    graph.add(node);
+    node.isInitialized = true;
+    node.setGroup(group || "");
+    return node;
+}
+
+function darkilCreateSetter(graph, name, pos) {
+    const node = LiteGraph.createNode(DEFINE_SET_NODE_TYPE);
+    if (!node) return null;
+    node.pos = pos;
+    graph.add(node);
+    node.isInitialized = true;
+    node._justAdded = false;
+    node.widgets[0].value = (getDisablePrefix() ? "" : "Set_") + (name || "Group");
+    node.validateName(graph);
+    node.title = node.properties.previousName = node.widgets[0].value;
+    return node;
+}
+
+function darkilSelectedLinks(canvas) {
+    const graph = canvas.graph;
+    return Object.values(canvas.selected_nodes || {}).filter(node => node.graph === graph)
+        .flatMap(node => (node.outputs || []).flatMap(output => (output.links || []).map(id => darkilGetLink(graph, id))))
+        .filter(Boolean);
+}
+
+function darkilLinkEndpoints(graph, link) {
+    const source = graph.getNodeById(link.origin_id);
+    const target = graph.getNodeById(link.target_id);
+    if (!source?.outputs?.[link.origin_slot] || target?.inputs?.[link.target_slot]?.link !== link.id) return null;
+    return { source, target, sourceSlot: link.origin_slot, targetSlot: link.target_slot };
+}
+
+function darkilConvertLinksToSetGet(canvas, links) {
+    const graph = canvas.graph;
+    const edges = [...new Set(links)].map(link => darkilLinkEndpoints(graph, link)).filter(Boolean);
+    if (!edges.length) return;
+    const first = edges[0];
+    const connected = [];
+    let setter;
+    let getter;
+    graph.beforeChange?.();
+    try {
+        setter = darkilCreateSetter(graph, first.source.outputs[first.sourceSlot].name, [first.source.pos[0] + first.source.size[0] + 50, first.source.pos[1]]);
+        if (!setter) throw new Error("Multi Set is unavailable.");
+        const ports = new Map();
+        for (const edge of edges) {
+            const key = JSON.stringify([edge.source.id, edge.sourceSlot]);
+            if (!ports.has(key)) {
+                const index = ports.size;
+                if (!edge.source.connect(edge.sourceSlot, setter, index)) throw new Error("Could not connect a Multi Set input.");
+                ports.set(key, index);
+            }
+            edge.groupSlot = ports.get(key);
+        }
+        getter = darkilCreateGetter(graph, setter.currentWidgetValue(), [first.target.pos[0] - 230, first.target.pos[1]]);
+        if (!getter) throw new Error("Multi Get is unavailable.");
+        for (const edge of edges) {
+            connected.push(edge);
+            if (!getter.connect(edge.groupSlot, edge.target, edge.targetSlot)) throw new Error("Could not reconnect a Multi Get output.");
+        }
+    } catch (error) {
+        if (getter) graph.remove(getter);
+        if (setter) graph.remove(setter);
+        for (const edge of connected) {
+            if (edge.target.inputs[edge.targetSlot]?.link == null) edge.source.connect(edge.sourceSlot, edge.target, edge.targetSlot);
+        }
+        showAlert(error.message);
+    } finally {
+        graph.afterChange?.();
+        canvas.setDirty(true, true);
+    }
+}
+
+function darkilAddMenuAction(root, label, action) {
+    const entries = root?.querySelector(".litemenu-entry")?.parentElement;
+    if (!entries) return;
+    const item = document.createElement("div");
+    item.className = "litemenu-entry";
+    item.textContent = label;
+    item.addEventListener("click", event => {
+        event.stopPropagation();
+        action(event);
+    });
+    entries.appendChild(item);
+}
+
+function darkilSlotIndex(node, port, input) {
+    if (typeof port === "number") return port;
+    const index = (input ? node.inputs : node.outputs).indexOf(port);
+    if (index >= 0) return index;
+    return input ? node.findInputSlot(port?.name ?? port) : node.findOutputSlot(port?.name ?? port);
+}
+
+function darkilInstallWireMenus(canvas) {
+    const originalLinkMenu = canvas.showLinkMenu;
+    if (originalLinkMenu) canvas.showLinkMenu = function (segment, event) {
+        const before = new Set(document.querySelectorAll(".litecontextmenu"));
+        const result = originalLinkMenu.call(this, segment, event);
+        const root = [...document.querySelectorAll(".litecontextmenu")].find(menu => !before.has(menu));
+        const graph = this.graph;
+        const linkId = segment?.linkIds ? (segment.linkIds.size === 1 ? [...segment.linkIds][0] : null) : segment?.id;
+        const link = darkilGetLink(graph, linkId);
+        if (link && darkilLinkEndpoints(graph, link)) darkilAddMenuAction(root, "Convert to Multi Set/Get", () => {
+            root.remove();
+            if (this.graph === graph) darkilConvertLinksToSetGet(this, [link]);
+        });
+        return result;
+    };
+
+    const originalConnectionMenu = canvas.showConnectionMenu;
+    if (originalConnectionMenu) canvas.showConnectionMenu = function (options) {
+        const menu = originalConnectionMenu.call(this, options);
+        if (!menu?.root) return menu;
+        const graph = this.graph;
+        const { nodeFrom, nodeTo, slotFrom, slotTo, e } = options;
+        const pos = [e?.canvasX ?? 0, e?.canvasY ?? 0];
+        if (nodeFrom?.graph === graph) {
+            const slot = darkilSlotIndex(nodeFrom, slotFrom, false);
+            if (slot >= 0) darkilAddMenuAction(menu.root, "Add Multi Set", event => {
+                this.linkConnector?.reset();
+                menu.close(event);
+                if (this.graph !== graph) return;
+                graph.beforeChange?.();
+                const setter = darkilCreateSetter(graph, nodeFrom.outputs[slot].name, pos);
+                if (setter && !nodeFrom.connect(slot, setter, 0, { afterRerouteId: options.afterRerouteId })) graph.remove(setter);
+                graph.afterChange?.();
+                this.setDirty(true, true);
+            });
+        } else if (nodeTo?.graph === graph) {
+            const slot = darkilSlotIndex(nodeTo, slotTo, true);
+            const input = nodeTo.inputs[slot];
+            if (!input) return menu;
+            const choices = [];
+            for (const group of darkilGetVisibleSetNames(graph)) {
+                const setter = darkilFindSetterByName(graph, group)?.node;
+                if (!setter) continue;
+                for (const [index, port] of darkilExposedSetInputs(setter).entries()) {
+                    if (port?.link == null || !LiteGraph.isValidConnection(port.type, input.type)) continue;
+                    choices.push({ group, index, label: `${group} · ${port.name || port.type}` });
+                }
+            }
+            if (choices.length) darkilAddMenuAction(menu.root, "Add Multi Get…", event => {
+                this.linkConnector?.reset();
+                menu.close(event);
+                const entries = choices.map(choice => ({ content: choice.label.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"), value: choice }));
+                new LiteGraph.ContextMenu(entries, {
+                    event, title: "Multi Get",
+                    callback: selected => {
+                        if (!selected?.value || this.graph !== graph) return;
+                        const { group, index } = selected.value;
+                        graph.beforeChange?.();
+                        const getter = darkilCreateGetter(graph, group, pos);
+                        if (getter && !getter.connect(index, nodeTo, slot)) graph.remove(getter);
+                        graph.afterChange?.();
+                        this.setDirty(true, true);
+                    },
+                });
+            });
+        }
+        return menu;
+    };
+}
+
 // Collect {targetId, targetSlot} from an output slot's links
 function darkilCollectOutputConnections(graph, output) {
     const connections = [];
@@ -1746,7 +1780,7 @@ function darkilCollectOutputConnections(graph, output) {
 // Convert cross-graph Set/Get to SubgraphInput/SubgraphOutput
 function convertCrossGraphSetGet(setNode, setGraph, crossGraphGetters) {
     // Find what's connected to the SetNode's input(s)
-    const relevantInputs = setNode.inputs.filter(i => i.type !== "*" && i.name !== "*");
+    const relevantInputs = darkilExposedSetInputs(setNode);
     
     for (let inputIdx = 0; inputIdx < relevantInputs.length; inputIdx++) {
         const setInput = setNode.inputs[inputIdx];
@@ -1864,24 +1898,12 @@ function convertCrossGraphSetGet(setNode, setGraph, crossGraphGetters) {
 // Map a Get node's output slot to the setter input slot index it mirrors.
 function darkilSetterInputForGetterOutput(getter, setter, outputSlot) {
     if (getter.slotInfo) {
-        // AIO: slotInfo.inputIdx is the position among the setter's non-wildcard inputs.
         const info = getter.slotInfo[outputSlot];
-        if (!info) return -1;
-        const filtered = (setter.inputs || [])
-            .map((inp, i) => ({ inp, i }))
-            .filter(({ inp }) => inp.type !== "*" && inp.name !== "*");
-        return filtered[info.inputIdx]?.i ?? -1;
+        return info && darkilFindSetterByName(getter.graph, info.groupName)?.node === setter ? info.inputIdx : -1;
     }
     // KJ single-slot setter: always input 0.
     if (setter.type === DEFINE_KJ_SET_NODE_TYPE) return 0;
-    // MultiGet: outputs follow the setter's kept (non-placeholder) inputs, in order.
-    const kept = [];
-    for (let i = 0; i < (setter.inputs || []).length; i++) {
-        const inp = setter.inputs[i];
-        if (inp.type === "*" && inp.name === "*" && !inp.link) continue;
-        kept.push(i);
-    }
-    return kept[outputSlot] ?? -1;
+    return outputSlot < darkilExposedSetInputs(setter).length ? outputSlot : -1;
 }
 
 // Resolve the real source (node + slot) feeding a setter's input, within its graph.
@@ -2153,6 +2175,7 @@ app.registerExtension({
 
     // Add global "Convert All Set/Get to Links" command
     setup() {
+        darkilInstallWireMenus(app.canvas);
         // Override getCanvasMenuOptions to add our custom option
         const originalGetCanvasMenuOptions = app.canvas.getCanvasMenuOptions;
         if (originalGetCanvasMenuOptions) {
@@ -2177,11 +2200,17 @@ app.registerExtension({
                         }
                     },
                 };
+                const selectedLinks = darkilSelectedLinks(this);
+                const actions = [convertOption];
+                if (selectedLinks.length) actions.unshift({
+                    content: "Convert selected outputs to Multi Set/Get",
+                    callback: () => darkilConvertLinksToSetGet(this, selectedLinks),
+                });
                 
                 if (insertIndex > 0) {
-                    result.splice(insertIndex, 0, convertOption);
+                    result.splice(insertIndex, 0, ...actions);
                 } else {
-                    result.push(convertOption);
+                    result.push(...actions);
                 }
 
                 return result;

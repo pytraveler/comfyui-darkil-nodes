@@ -1,5 +1,8 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { diffText } from "./show_any_diff.js";
+import { uploadFiles } from "./temp_image_loader.js";
+import { addFiles } from "./vault_image_loader.js";
 
 const NODE_ID = "darkilShowAny";
 const MIN_WIDTH = 260;
@@ -15,7 +18,7 @@ const STACK_ROW_H = 64;
 const STACK_PAGE = 10;
 const STACK_BTN_H = 24;
 const BAR_NAME = "showany_history";
-const BAR_HEIGHT = 22;
+const BAR_HEIGHT = 26;
 const HISTORY_LIMIT = 20;
 const HISTORY_NODES = 64;
 const PERSIST_TEXT = 8192;
@@ -24,6 +27,8 @@ const PERSIST_SERIES = 32;
 const PROP_ID = "showany_id";
 const PROP_LAST = "showany_last";
 const PROP_KEEP = "showany_keep";
+const TEMP_LOADER = "darkilTempImageLoader";
+const VAULT_LOADER = "darkilVaultImageLoader";
 
 const history = new Map();
 const claimed = new Map();
@@ -63,7 +68,7 @@ function newId() {
 
 function isLive(node) {
     try {
-        return !!node && app.graph?.getNodeById?.(node.id) === node;
+        return !!node && (node.graph || app.graph)?.getNodeById?.(node.id) === node;
     } catch (e) {
         return false;
     }
@@ -85,7 +90,7 @@ function getHistory(node) {
     const key = nodeKey(node);
     let h = history.get(key);
     if (!h) {
-        h = { entries: [], index: -1 };
+        h = { entries: [], index: -1, baseline: null, compare: false };
         history.set(key, h);
         while (history.size > HISTORY_NODES) {
             const oldest = history.keys().next().value;
@@ -132,7 +137,10 @@ function forget(node) {
 function forgetEverywhere() {
     let count = 0;
     for (const node of app.graph?._nodes || []) {
-        if (node?.comfyClass === NODE_ID && forget(node)) count++;
+        if (node?.comfyClass === NODE_ID && forget(node)) {
+            count++;
+            rebuild(node, false);
+        }
     }
     return count;
 }
@@ -155,12 +163,12 @@ function remember(node, payload) {
     const at = Date.now();
     h.entries.push({ payload, at, restored: false });
 
-    let dropped = 0;
-    while (h.entries.length > HISTORY_LIMIT) {
-        h.entries.shift();
-        dropped++;
+    if (h.entries.length > HISTORY_LIMIT) {
+        const oldest = h.entries[0] === h.baseline ? 1 : 0;
+        h.entries.splice(oldest, 1);
+        if (h.index > oldest) h.index--;
     }
-    h.index = following ? h.entries.length - 1 : Math.max(0, h.index - dropped);
+    if (following) h.index = h.entries.length - 1;
 
     persist(node, payload, at);
     return h;
@@ -207,9 +215,7 @@ function clearDisplay(node) {
     const reg = node.__showAny;
     if (!reg) return;
     for (const w of reg.widgets) {
-        const i = node.widgets ? node.widgets.indexOf(w) : -1;
-        if (i >= 0) node.widgets.splice(i, 1);
-        try { w.onRemove?.(); } catch (e) {}
+        if (node.widgets?.includes(w)) node.removeWidget(w);
         try { w.element?.remove?.(); } catch (e) {}
     }
     reg.widgets = [];
@@ -230,10 +236,10 @@ function fitNode(node) {
     requestAnimationFrame(apply);
 }
 
-function addDomDisplay(node, el, h, type, fill) {
+function addDomDisplay(node, el, h, type, fill, name = DISPLAY_NAME) {
     el.style.width = "100%";
     el.style.height = "100%";
-    const w = node.addDOMWidget(DISPLAY_NAME, type || "div", el, {
+    const w = node.addDOMWidget(name, type || "div", el, {
         serialize: false,
         hideOnZoom: false,
     });
@@ -295,6 +301,7 @@ function noteWhenMissing(el, text) {
 
 function makeSmallBtn(label, onClick) {
     const b = document.createElement("button");
+    b.type = "button";
     b.textContent = label;
     b.style.cssText = "height:20px;padding:0 8px;cursor:pointer;background:#2b2b2b;color:#ddd;"
         + "border:1px solid #3a3a3a;border-radius:4px;font:11px Arial;";
@@ -459,6 +466,86 @@ function buildBoolean(node, value) {
     node.__showAny.fill = false;
 }
 
+function imagePicker(count) {
+    const select = document.createElement("select");
+    select.setAttribute("aria-label", "Image in batch");
+    select.hidden = count < 2;
+    for (let i = 0; i < count; i++) select.add(new Option(`${i + 1} / ${count}`, String(i)));
+    return select;
+}
+
+function referenceControls(node, picker, getImage) {
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;align-items:center;gap:4px;padding-top:4px;";
+    const select = document.createElement("select");
+    select.setAttribute("aria-label", "Reference destination");
+    select.style.minWidth = "0";
+    const targets = new Map();
+    function listTargets() {
+        const selected = select.value;
+        targets.clear();
+        select.replaceChildren(new Option("New Temp loader", "new"));
+        for (const other of node.graph?._nodes || []) {
+            const type = other.comfyClass || other.type;
+            if (type !== TEMP_LOADER && type !== VAULT_LOADER) continue;
+            const id = String(other.id);
+            const file = type === VAULT_LOADER ? getWidget(other, "vault_file")?.value : "";
+            if (type === VAULT_LOADER && !file) continue;
+            targets.set(id, { node: other, type, file });
+            const label = file ? `Vault: ${file}` : `Temp #${id}`;
+            select.add(new Option(label, id));
+        }
+        if (targets.has(selected)) select.value = selected;
+    }
+    listTargets();
+    select.addEventListener("focus", listTargets);
+
+    const button = makeSmallBtn("Use as reference", async () => {
+        const info = getImage();
+        const graph = node.graph;
+        if (!info || !graph) return;
+        const selection = select.value;
+        const existing = targets.get(selection);
+        button.disabled = true;
+        button.textContent = "Sending…";
+        try {
+            const response = await fetch(viewURL(info));
+            if (!response.ok) throw new Error("This image is no longer available on the server.");
+            const blob = await response.blob();
+            if (!blob.type.startsWith("image/")) throw new Error("Could not read the image from the server.");
+            if (node.graph !== graph) return;
+
+            let target = existing?.node;
+            if (target && target.graph !== graph) throw new Error("The selected loader was removed.");
+            if (existing?.file && getWidget(target, "vault_file")?.value !== existing.file) {
+                throw new Error("The selected vault changed. Choose the destination again.");
+            }
+            if (!target) {
+                target = window.LiteGraph?.createNode(TEMP_LOADER);
+                if (!target) throw new Error("The Temp loader is unavailable.");
+                target.pos = [node.pos[0] + node.size[0] + 30, node.pos[1]];
+                graph.add(target);
+            }
+            const file = new File([blob], info.filename, { type: blob.type });
+            const save = existing?.type === VAULT_LOADER ? addFiles : uploadFiles;
+            if (await save(target, [file])) {
+                listTargets();
+                select.value = String(target.id);
+                button.textContent = "Reference ready";
+                return;
+            }
+            button.textContent = "Use as reference";
+        } catch (error) {
+            app.extensionManager?.toast?.add({ severity: "warn", summary: "Show Any", detail: error.message });
+            button.textContent = "Use as reference";
+        } finally {
+            button.disabled = false;
+        }
+    });
+    row.append(picker, select, button);
+    return row;
+}
+
 function buildImages(node, images) {
     const list = images || [];
     if (!list.length) {
@@ -466,20 +553,102 @@ function buildImages(node, images) {
         return;
     }
     const single = list.length === 1;
+    const container = document.createElement("div");
+    container.style.cssText = "display:flex;flex-direction:column;";
+    const picker = imagePicker(list.length);
     const box = document.createElement("div");
-    box.style.cssText = "width:100%;height:100%;box-sizing:border-box;overflow:auto;"
+    box.style.cssText = "flex:1;min-height:0;box-sizing:border-box;overflow:auto;"
         + "display:flex;flex-wrap:wrap;gap:4px;align-content:flex-start;justify-content:center;"
         + "background:#1c1c1c;border:1px solid #3a3a3a;border-radius:4px;padding:4px;";
-    for (const info of list) {
+    for (const [index, info] of list.entries()) {
         const im = document.createElement("img");
         im.src = viewURL(info);
+        im.alt = `Image ${index + 1}`;
         im.style.cssText = single
             ? "max-width:100%;max-height:100%;object-fit:contain;border-radius:3px;"
             : "width:calc(50% - 3px);height:auto;object-fit:contain;border-radius:3px;";
         noteWhenMissing(im, "(the image of this run is no longer on the server)");
         box.appendChild(im);
     }
-    addDomDisplay(node, box, single ? 240 : 260, "images", true);
+    container.append(box, referenceControls(node, picker, () => list[Number(picker.value)]));
+    addDomDisplay(node, container, single ? 262 : 282, "images", true);
+}
+
+function buildImageComparison(node, a, b) {
+    const el = document.createElement("div");
+    el.style.cssText = "display:flex;flex-direction:column;gap:4px;";
+    const stage = document.createElement("div");
+    stage.style.cssText = "position:relative;flex:1;min-height:0;background:#191919;overflow:hidden;border-radius:4px;";
+    const before = document.createElement("img");
+    const after = document.createElement("img");
+    before.alt = "A: reference image";
+    after.alt = "B: selected image";
+    for (const img of [after, before]) {
+        img.style.cssText = "position:absolute;inset:0;width:100%;height:100%;object-fit:contain;";
+        stage.appendChild(img);
+    }
+    before.style.background = "#191919";
+    const picker = imagePicker(Math.min(a.length, b.length));
+    const status = document.createElement("output");
+    before.onerror = () => { status.textContent = "Image A is no longer available."; };
+    after.onerror = () => { status.textContent = "Image B is no longer available."; };
+    const setImages = () => {
+        status.textContent = "";
+        const index = Number(picker.value);
+        before.src = viewURL(a[index]);
+        after.src = viewURL(b[index]);
+    };
+    const row = document.createElement("label");
+    row.style.cssText = "display:flex;align-items:center;gap:6px;";
+    const slider = document.createElement("input");
+    slider.type = "range";
+    slider.value = "50";
+    slider.style.flex = "1";
+    slider.setAttribute("aria-label", "Image comparison divider");
+    const setClip = () => { before.style.clipPath = `inset(0 ${100 - Number(slider.value)}% 0 0)`; };
+    slider.addEventListener("input", setClip);
+    row.append("A", slider, "B");
+    picker.addEventListener("change", setImages);
+    setImages();
+    setClip();
+    el.append(stage, row, status, referenceControls(node, picker, () => b[Number(picker.value)]));
+    addDomDisplay(node, el, 280, "image-comparison", true);
+}
+
+function comparableText(payload) {
+    if (payload.kind === "numlist" || payload.kind === "numlists") {
+        return JSON.stringify(payload.values ?? payload.series, null, 2) ?? null;
+    }
+    if (payload.kind === "boolean") return String(payload.value);
+    if (typeof payload.text !== "string") return null;
+    if (payload.json_ok && !payload.truncated) {
+        try { return JSON.stringify(JSON.parse(payload.text), null, 2); } catch (e) {}
+    }
+    return payload.text;
+}
+
+function buildTextComparison(node, a, b) {
+    const box = document.createElement("div");
+    box.style.cssText = "display:flex;flex-direction:column;gap:4px;";
+    const legend = document.createElement("div");
+    legend.style.font = "11px Arial";
+    legend.textContent = "A − removed  ·  B + added";
+    const diff = document.createElement("pre");
+    diff.style.cssText = "flex:1;min-height:0;margin:0;padding:6px;overflow:auto;white-space:pre-wrap;"
+        + "overflow-wrap:anywhere;background:#1c1c1c;color:#ddd;border:1px solid #3a3a3a;border-radius:4px;";
+    for (const part of diffText(a, b)) {
+        if (part.kind === "same") {
+            diff.append(part.text);
+            continue;
+        }
+        const added = part.kind === "added";
+        const change = document.createElement(added ? "ins" : "del");
+        change.style.backgroundColor = added ? "#254d34" : "#623537";
+        change.textContent = part.text;
+        diff.appendChild(change);
+    }
+    box.append(legend, diff);
+    addDomDisplay(node, box, Math.max(textHeight(a), textHeight(b)) + 24, "text-comparison", true);
 }
 
 function buildAudio(node, refs) {
@@ -747,108 +916,55 @@ function buildStacked(node, series) {
     addCopyButton(node, () => JSON.stringify(series));
 }
 
-function barZones(width) {
-    const left = EQ_MARGIN + 4;
-    const right = width - EQ_MARGIN - 4;
-    return {
-        prev: [left, left + 20],
-        next: [left + 22, left + 42],
-        latest: [right - 46, right - 26],
-        clear: [right - 20, right],
-    };
-}
-
-function drawBarButton(ctx, zone, y, label, enabled) {
-    const [x0, x1] = zone;
-    ctx.fillStyle = enabled ? "#3a3a3a" : "#262626";
-    ctx.fillRect(x0, y + 4, x1 - x0, BAR_HEIGHT - 8);
-    ctx.fillStyle = enabled
-        ? (window.LiteGraph?.WIDGET_TEXT_COLOR || "#ddd")
-        : "#5a5a5a";
-    ctx.font = "11px Arial";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(label, (x0 + x1) / 2, y + BAR_HEIGHT / 2);
-}
-
 function buildHistoryBar(node) {
-    const w = {
-        name: BAR_NAME,
-        type: "custom",
-        value: "",
-        serialize: false,
-        _y: 0,
-        computeSize() { return [node.size[0], BAR_HEIGHT]; },
-        draw(ctx, n, width, wy) {
-            this._y = wy;
-            const h = getHistory(node);
-            const total = h.entries.length;
-            const entry = h.entries[h.index];
-            const pinned = h.index < total - 1;
-            const z = barZones(width);
+    const h = getHistory(node);
+    const last = h.entries.length - 1;
+    const entry = h.entries[h.index];
+    const bar = document.createElement("div");
+    bar.style.cssText = "display:flex;align-items:center;gap:3px;white-space:nowrap;";
+    function button(symbol, label, disabled, action, pressed) {
+        const el = makeSmallBtn(symbol, () => {
+            action();
+            rebuild(node);
+        });
+        el.style.padding = "0 5px";
+        el.title = label;
+        el.setAttribute("aria-label", label);
+        el.disabled = disabled;
+        if (disabled) el.style.opacity = "0.45";
+        if (pressed !== undefined) el.setAttribute("aria-pressed", String(pressed));
+        if (pressed) el.style.backgroundColor = "#315575";
+        return el;
+    }
+    const position = document.createElement("span");
+    const parts = [`${h.index + 1}/${h.entries.length}`, fmtTime(entry.at)];
+    if (!keeps(node)) parts.push("not saved");
+    else if (entry.restored) parts.push("restored");
+    position.textContent = parts.filter(Boolean).join("  ");
+    position.title = h.baseline ? `${position.textContent}  ·  A ${fmtTime(h.baseline.at)}` : position.textContent;
+    position.style.cssText = "flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;font:11px Arial;";
+    if (h.index < last) position.style.color = "#e0a458";
 
-            ctx.save();
-            ctx.fillStyle = "#232323";
-            ctx.fillRect(EQ_MARGIN, wy + 2, width - 2 * EQ_MARGIN, BAR_HEIGHT - 4);
-
-            const saved = node.properties?.[PROP_LAST] !== undefined;
-
-            drawBarButton(ctx, z.prev, wy, "<", h.index > 0);
-            drawBarButton(ctx, z.next, wy, ">", pinned);
-            drawBarButton(ctx, z.latest, wy, ">|", pinned);
-            drawBarButton(ctx, z.clear, wy, "x", total > 1 || saved);
-
-            const parts = [`${Math.max(0, h.index + 1)}/${total}`];
-            const time = fmtTime(entry?.at);
-            if (time) parts.push(time);
-            if (width >= 320) {
-                if (!keeps(node)) parts.push("not saved");
-                else if (entry?.restored) parts.push("restored");
-            }
-
-            ctx.fillStyle = pinned
-                ? "#e0a458"
-                : (window.LiteGraph?.WIDGET_SECONDARY_TEXT_COLOR || "#999");
-            ctx.font = "11px Arial";
-            ctx.textAlign = "center";
-            ctx.textBaseline = "middle";
-            ctx.fillText(parts.join("   "), width / 2, wy + BAR_HEIGHT / 2);
-            ctx.textBaseline = "alphabetic";
-            ctx.restore();
-        },
-        mouse(event, pos, n) {
-            if (!(event.type || "").endsWith("down")) return false;
-            if (pos[1] < this._y || pos[1] > this._y + BAR_HEIGHT) return false;
-
-            const h = getHistory(node);
-            const z = barZones(node.size[0]);
-            const hit = (zone) => pos[0] >= zone[0] && pos[0] <= zone[1];
-            const last = h.entries.length - 1;
-            let changed = false;
-
-            if (hit(z.prev)) {
-                if (h.index > 0) { h.index--; changed = true; }
-            } else if (hit(z.next)) {
-                if (h.index < last) { h.index++; changed = true; }
-            } else if (hit(z.latest)) {
-                if (h.index < last) { h.index = last; changed = true; }
-            } else if (hit(z.clear)) {
-                changed = forget(node);
-                if (h.entries.length > 1) {
-                    h.entries = [h.entries[h.index]];
-                    h.index = 0;
-                    changed = true;
-                }
-            } else {
-                return false;
-            }
-
-            if (changed) requestAnimationFrame(() => rebuild(node));
-            return true;
-        },
-    };
-    node.widgets.push(asCanvasWidget(w));
-    node.__showAny.widgets.push(w);
+    const isBaseline = h.baseline === entry;
+    bar.append(
+        button("‹", "Previous result", h.index === 0, () => h.index--),
+        button("›", "Next result", h.index === last, () => h.index++),
+        button("›|", "Latest result", h.index === last, () => { h.index = last; }),
+        position,
+        button("A", isBaseline ? "Unpin A" : "Pin result as A", false, () => {
+            h.baseline = isBaseline ? null : entry;
+            h.compare = !isBaseline;
+        }, isBaseline),
+        button("A/B", "Compare with A", !h.baseline, () => { h.compare = !h.compare; }, h.compare),
+        button("×", "Clear history and saved result", last === 0 && !h.baseline && node.properties?.[PROP_LAST] === undefined, () => {
+            forget(node);
+            h.entries = [entry];
+            h.index = 0;
+            h.baseline = null;
+            h.compare = false;
+        }),
+    );
+    addDomDisplay(node, bar, BAR_HEIGHT, "history", false, BAR_NAME);
 }
 
 function toggleViewCombo(node, show) {
@@ -890,7 +1006,20 @@ function rebuild(node, fit = true) {
 
     if (entry) buildHistoryBar(node);
 
+    const h = getHistory(node);
+    const baseline = h.compare && h.baseline !== entry ? h.baseline?.payload : null;
+    const aText = baseline ? comparableText(baseline) : null;
+    const bText = baseline ? comparableText(payload) : null;
+    if (baseline?.images?.length && payload.images?.length) kind = "image-comparison";
+    else if (aText !== null && bText !== null) kind = "text-comparison";
+
     switch (kind) {
+        case "image-comparison":
+            buildImageComparison(node, baseline.images, payload.images);
+            break;
+        case "text-comparison":
+            buildTextComparison(node, aText, bText);
+            break;
         case "json":
             buildJson(node, payload.text ?? "");
             break;
@@ -933,6 +1062,7 @@ function rebuild(node, fit = true) {
 
 function handleExecuted(node, message) {
     if (!node.__showAny) node.__showAny = { widgets: [], lastPayload: null, lastMessage: null };
+    if (node.__showAny.lastMessage === message) return;
     const raw = message?.darkil_show;
     const s = Array.isArray(raw) ? raw[0] : raw;
     if (s === undefined || s === null) return;
@@ -983,6 +1113,23 @@ function restoreViewMode(node) {
 
 app.registerExtension({
     name: `darkil_nodes_logic.${NODE_ID}`,
+
+    setup() {
+        api.addEventListener("executed", ({ detail }) => {
+            if (!detail?.output?.darkil_show || !detail.workflow_id) return;
+            queueMicrotask(() => {
+                const root = app.rootGraph || app.graph;
+                if (root?.id !== detail.workflow_id) return;
+                let graph = root;
+                let node;
+                for (const id of String(detail.display_node || detail.node).split(":")) {
+                    node = graph?.getNodeById(id);
+                    graph = node?.subgraph;
+                }
+                if (node?.comfyClass === NODE_ID) handleExecuted(node, detail.output);
+            });
+        });
+    },
 
     async beforeRegisterNodeDef(nodeType, nodeData, app) {
         if (nodeData.name !== NODE_ID) return;
@@ -1049,14 +1196,14 @@ app.registerExtension({
                         const on = !keeps(node);
                         node.properties[PROP_KEEP] = on;
                         if (!on) forget(node);
-                        node.setDirtyCanvas(true, true);
+                        rebuild(node, false);
                     },
                 },
                 {
                     content: "Show Any: forget the value saved in the workflow",
                     callback: () => {
                         forget(node);
-                        node.setDirtyCanvas(true, true);
+                        rebuild(node, false);
                     },
                 },
                 {

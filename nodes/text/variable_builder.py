@@ -29,7 +29,7 @@ class TextVariableBuilder:
                 "switch": ("BOOLEAN", {"default": True}),
                 "out_val_by_switch": ("BOOLEAN", {"default": False}),
                 "var_name": ("STRING", {"default": "variable_name"}),
-                "var_value": ("STRING", {"default": ""}),
+                "var_value": ("STRING", {"default": "", "multiline": True, "dynamicPrompts": False}),
             },
             "optional": {
                 "INPUT_VAR": ("BOOLEAN,INT,FLOAT,STRING,COMBO", {"default": ""})

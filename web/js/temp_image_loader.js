@@ -135,6 +135,7 @@ function step(node, delta) {
 
 async function refreshList(node, keepValue = true) {
     const s = state(node);
+    if (s.loading) return;
     const bucket = getBucket(node);
     const wanted = keepValue ? (getWidget(node, IMAGE_WIDGET)?.value || "") : "";
 
@@ -161,9 +162,9 @@ async function refreshList(node, keepValue = true) {
     }
 }
 
-async function uploadFiles(node, files) {
+export async function uploadFiles(node, files) {
     const list = Array.from(files || []).filter(f => f && f.type.startsWith("image/"));
-    if (!list.length) return;
+    if (!list.length) return false;
 
     const s = state(node);
     const body = new FormData();
@@ -174,6 +175,7 @@ async function uploadFiles(node, files) {
     node.setDirtyCanvas(true, true);
     try {
         const r = await api.fetchApi(UPLOAD_URL, { method: "POST", body });
+        if (!r.ok) throw new Error(`Upload failed (${r.status})`);
         const data = await r.json();
         s.items = Array.isArray(data.items) ? data.items : [];
         s.error = (data.failed || []).length ? `${data.failed.length} file(s) rejected` : "";
@@ -185,6 +187,7 @@ async function uploadFiles(node, files) {
         for (const bad of data.failed || []) {
             console.warn(`[darkilNodes] upload rejected: ${bad.name} - ${bad.error}`);
         }
+        return !!first;
     } catch (e) {
         s.error = String(e?.message || e);
     } finally {
@@ -192,6 +195,7 @@ async function uploadFiles(node, files) {
         s.listedAt = Date.now();
         node.setDirtyCanvas(true, true);
     }
+    return false;
 }
 
 async function removeCurrent(node) {

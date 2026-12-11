@@ -1,7 +1,9 @@
 import { app } from "../../scripts/app.js";
 import { setLocaleSetting } from "./utils.js";
+import { addListEditorButton } from "./list_editor_dialog.js";
 
 const NODE_ID = "darkilCustomCombo";
+const LIST_PROPERTY = "text_for_combo";
 
 
 app.registerExtension({
@@ -24,20 +26,14 @@ app.registerExtension({
             if (!selectorWidget) return;
             
             this.properties = this.properties || {};
-            this.properties.text_for_combo = this.properties.text_for_combo || "nope";
+            this.properties[LIST_PROPERTY] ??= "nope";
 
             function updateSelectorWidget() {
-                let raw = node.properties?.text_for_combo;
-
-                if (raw) {
-                    const values = raw.split(/\s*[;|]\s*/).map(v=>v.trim()).filter(Boolean);
-                    selectorWidget.options.values = values;
-                    if (!values.includes(selectorWidget.value))
-                        selectorWidget.value = values[values.length - 1];
-                    
-                } else {
-                    selectorWidget.options.values = [];
-                    selectorWidget.value = "";
+                const raw = node.properties[LIST_PROPERTY] ?? "";
+                const values = raw.split(/[;|]/).map(value => value.trim()).filter(Boolean);
+                selectorWidget.options.values = values;
+                if (!values.includes(selectorWidget.value)) {
+                    selectorWidget.value = values.at(-1) ?? "";
                 }
                 
                 node.setDirtyCanvas(true, true);
@@ -45,10 +41,12 @@ app.registerExtension({
                         
             this.onPropertyChanged = function (propName) {
                 origOnPropChanged?.apply(this, arguments);
-                if (propName === "text_for_combo") {
+                if (propName === LIST_PROPERTY) {
                     updateSelectorWidget();
                 }
             };
+
+            addListEditorButton(node, LIST_PROPERTY);
             
             let comboValueInitialized = false;
             requestAnimationFrame(async () => {

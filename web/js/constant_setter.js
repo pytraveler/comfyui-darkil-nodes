@@ -1,24 +1,36 @@
 import { app } from "../../scripts/app.js";
 import { setLocaleSetting } from "./utils.js";
+import { constantSettingsLabels, editConstantSettings } from "./constant_setter_dialog.js";
 
 const NODE_ID = "darkilConstantSetter";
 const PROPERTIES_KEY = "nodeProperties";
 const VAR_INPUT_NAME = "var_to_convert";
+const DEFAULT_PROPERTIES = {
+    const_type: "STRING",
+    minimum: 0,
+    maximum: 100,
+    values: "",
+    input_enable: false,
+    default_value: "",
+};
 
 // Helper functions for nodeProperties cache
 function getNodePropertiesWidget(node) {
     return node.widgets?.find(w => w.name === PROPERTIES_KEY);
 }
 
-function getNodePropertiesCache(widget) {
+function parseNodeProperties(value) {
     try {
-        return JSON.parse(widget?.value ?? "{}");
+        const parsed = JSON.parse(value ?? "{}");
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+    } catch (e) {
+        console.warn("Bad nodeProperties JSON:", e);
     }
-    catch (e) {
-        console.warn("Bad nodeProperties JSON – resetting.");
-        widget.value = "{}";
-        return {};
-    }
+    return {};
+}
+
+function getNodePropertiesCache(widget) {
+    return parseNodeProperties(widget?.value);
 }
 
 function setNodePropertiesCache(widget, obj) {
@@ -29,6 +41,7 @@ function writeNodePropertyValue(node, name, value) {
     const widget = getNodePropertiesWidget(node);
     if (!widget || !name) return;
     const cache = getNodePropertiesCache(widget);
+    node.properties[name] = value;
     cache[name] = value;
     setNodePropertiesCache(widget, cache);
 }
@@ -197,40 +210,23 @@ function createDynamicWidget(node, propName, constType, defaultValue) {
     });
 }
 
-// Initialize values from saved state
-function initValues(_this_node, hidden_widget) {
-    let valuesInitialized = false;
-    
-    return function initValuesInner() {
-        if (!valuesInitialized && hidden_widget) {
-            const widget_index = _this_node.widgets.findIndex(w => w?.name === hidden_widget.name);
-            const saved_values = _this_node.widgets_values && widget_index !== -1 ? _this_node.widgets_values[widget_index] : "";
-            
-            if (saved_values) {
-                valuesInitialized = true;
-                hidden_widget.value = saved_values;
-                
-                const cache = getNodePropertiesCache(hidden_widget);
-                
-                // Restore cached property values to node.properties
-                if (cache.const_type !== undefined) _this_node.properties.const_type = cache.const_type;
-                if (cache.minimum !== undefined) _this_node.properties.minimum = cache.minimum;
-                if (cache.maximum !== undefined) _this_node.properties.maximum = cache.maximum;
-                if (cache.values !== undefined) _this_node.properties.values = cache.values;
-                if (cache.input_enable !== undefined) _this_node.properties.input_enable = cache.input_enable;
-                
-                setNodePropertiesCache(hidden_widget, cache);
-                
-                // Return the cached default_value for use in setupWidgets
-                return cache.default_value;
-            }
-        }
-        return null;
-    };
+function restoreSettings(node, serialized) {
+    const widget = getNodePropertiesWidget(node);
+    if (!widget) return;
+    const cache = parseNodeProperties(serialized?.widgets_values_named?.[PROPERTIES_KEY] ?? serialized?.widgets_values?.[0]);
+    for (const [key, fallback] of Object.entries(DEFAULT_PROPERTIES)) {
+        node.properties[key] = cache[key] ?? node.properties[key] ?? fallback;
+        cache[key] = node.properties[key];
+    }
+    setNodePropertiesCache(widget, cache);
+    setupWidgets(node);
+    updateInputSlot(node);
+    setLocaleSetting(node);
 }
 
 // Setup all widgets based on current properties
-function setupWidgets(node, initialValue = null) {
+function setupWidgets(node) {
+    const valueIndex = node.widgets.findIndex(widget => widget._css_dynamic);
     // Remove existing dynamic widgets
     for (let i = node.widgets.length - 1; i >= 0; i--) {
         const w = node.widgets[i];
@@ -240,11 +236,14 @@ function setupWidgets(node, initialValue = null) {
     }
     
     const constType = node.properties.const_type || "STRING";
-    // Use initialValue from cache if provided, otherwise fall back to defaults
-    const defaultValue = initialValue !== null ? initialValue : (node.properties.default_value || "");
+    const defaultValue = node.properties.default_value ?? "";
     
     // Create the main value widget
-    createDynamicWidget(node, "default_value", constType, defaultValue);
+    const valueWidget = createDynamicWidget(node, "default_value", constType, defaultValue);
+    if (valueIndex >= 0 && node.widgets[valueIndex] !== valueWidget) {
+        node.widgets.pop();
+        node.widgets.splice(valueIndex, 0, valueWidget);
+    }
     if (node && node.outputs?.[0]) node.outputs[0].type = mapOutputType(constType);
     
     node.setDirtyCanvas(true, true);
@@ -265,6 +264,29 @@ function updateInputSlot(node) {
     }
 }
 
+function addSettingsButton(node) {
+    const labels = constantSettingsLabels(app.ui.settings.getSettingValue("Comfy.Locale"));
+    const button = node.addWidget("button", labels.button, null, async () => {
+        const graph = node.graph;
+        const widget = getNodePropertiesWidget(node);
+        const current = { ...node.properties, ...getNodePropertiesCache(widget) };
+        const linked = node.inputs?.some(slot => slot.name === VAR_INPUT_NAME && slot.link != null);
+        const result = await editConstantSettings(current, labels, linked);
+        if (!result || !graph || node.graph !== graph) return;
+
+        graph.beforeChange?.(node);
+        try {
+            Object.assign(node.properties, result);
+            setNodePropertiesCache(widget, { ...getNodePropertiesCache(widget), ...result });
+            setupWidgets(node);
+            updateInputSlot(node);
+        } finally {
+            graph.afterChange?.(node);
+        }
+    }, { serialize: false });
+    button.serialize = false;
+}
+
 app.registerExtension({
     name: "darkilConstantSetter",
 
@@ -272,10 +294,13 @@ app.registerExtension({
         if (nodeData.name !== NODE_ID) return;
 
         const origOnNodeCreated = nodeType.prototype.onNodeCreated;
+        const origConfigure = nodeType.prototype.configure;
+        const origOnConfigure = nodeType.prototype.onConfigure;
         const origOnPropChanged = nodeType.prototype.onPropertyChanged;
+        const restoring = new WeakSet();
 
-        nodeType.prototype.onNodeCreated = async function () {
-            const result = await origOnNodeCreated?.apply(this, arguments);
+        nodeType.prototype.onNodeCreated = function () {
+            const result = origOnNodeCreated?.apply(this, arguments);
 
             this.serialize_widgets = true;
 
@@ -284,79 +309,51 @@ app.registerExtension({
             hidden_widget.hidden = true;
             hidden_widget.computeSize = () => [0, -4];
 
-            // Initialize properties with defaults
-            this.properties = this.properties || {};
-            this.properties.const_type = this.properties.const_type || "STRING";
-            this.properties.minimum = this.properties.minimum ?? 0;
-            this.properties.maximum = this.properties.maximum ?? 100;
-            this.properties.values = this.properties.values || "";
-            this.properties.input_enable = this.properties.input_enable ?? false;
-            this.properties.default_value = this.properties.default_value || "";
+            this.properties ??= {};
+            restoreSettings(this);
+            addSettingsButton(this);
+            return result;
+        };
 
-            const node = this;
+        nodeType.prototype.onConfigure = function (serialized) {
+            const result = origOnConfigure?.apply(this, arguments);
+            restoreSettings(this, serialized);
+            return result;
+        };
 
-            // Sync initial properties to cache
-            const propsCache = getNodePropertiesCache(hidden_widget);
-            propsCache.const_type = this.properties.const_type;
-            propsCache.minimum = this.properties.minimum;
-            propsCache.maximum = this.properties.maximum;
-            propsCache.values = this.properties.values;
-            propsCache.input_enable = this.properties.input_enable;
-            propsCache.default_value = this.properties.default_value;
-            setNodePropertiesCache(hidden_widget, propsCache);
+        nodeType.prototype.configure = function () {
+            restoring.add(this);
+            try {
+                const configure = origConfigure ?? LiteGraph.LGraphNode.prototype.configure;
+                return configure.apply(this, arguments);
+            } finally {
+                restoring.delete(this);
+            }
+        };
 
-            // Setup initial widgets and input slot
-            setupWidgets(node);
-            updateInputSlot(node);
+        nodeType.prototype.onPropertyChanged = function (propName) {
+            const result = origOnPropChanged?.apply(this, arguments);
+            if (restoring.has(this) || !Object.hasOwn(DEFAULT_PROPERTIES, propName) || !getNodePropertiesWidget(this)) return result;
+            writeNodePropertyValue(this, propName, this.properties[propName]);
 
-            // Handle property changes
-            this.onPropertyChanged = function (propName) {
-                origOnPropChanged?.apply(this, arguments);
-
-                // Always sync the changed property to cache
-                writeNodePropertyValue(node, propName, this.properties[propName]);
-
-                if (propName === "const_type") {
-                    // Recreate all widgets when type changes
-                    setupWidgets(node);
-                } else if (propName === "values" && node.properties.const_type.toUpperCase() === "COMBO") {
-                    // Update combo values
-                    const comboWidget = node.widgets.find(w => w.name === "default_value");
-                    if (comboWidget && comboWidget.type === "combo") {
-                        const valuesStr = node.properties.values || "";
-                        comboWidget.options.values = valuesStr.split(';').map(v => v.trim()).filter(Boolean);
-                        if (!comboWidget.options.values.includes(comboWidget.value)) {
-                            comboWidget.value = comboWidget.options.values[comboWidget.options.values.length - 1] || "";
-                        }
-                        node.setDirtyCanvas(true, true);
-                    }
-                } else if (propName === "input_enable") {
-                    // Add or remove input slot
-                    updateInputSlot(node);
-                } else if (propName === "minimum" || propName === "maximum") {
-                    // Update slider/knob range and sync to cache
-                    const widget = node.widgets.find(w => w._css_dynamic && w.name === "default_value");
-                    if (widget && (widget.type === "slider" || widget.type === "knob" || ["number"].includes(widget.type))) {
-                        widget.options.min = node.properties.minimum ?? 0;
-                        widget.options.max = node.properties.maximum ?? 100;
-                        node.setDirtyCanvas(true, true);
-                    }
+            const widget = this.widgets.find(w => w.name === "default_value");
+            if (propName === "const_type" || propName === "default_value") {
+                setupWidgets(this);
+            } else if (propName === "input_enable") {
+                updateInputSlot(this);
+            } else if (propName === "values" && widget?.type === "combo") {
+                const valuesStr = this.properties.values || "";
+                widget.options.values = valuesStr.split(';').map(v => v.trim()).filter(Boolean);
+                if (!widget.options.values.includes(widget.value)) {
+                    widget.value = widget.options.values.at(-1) || "";
+                    writeNodePropertyValue(this, "default_value", widget.value);
                 }
-            };
-
-            // Create initValues closure for delayed initialization
-            const initValuesInner = initValues(this, hidden_widget);
-
-            requestAnimationFrame(async () => {
-                // First restore cached values from widgets_values
-                const cachedDefaultValue = initValuesInner();
-                
-                // Then setup widgets with restored value if available
-                setupWidgets(node, cachedDefaultValue);
-                updateInputSlot(node);
-                setLocaleSetting(node);
-            });
-
+                this.setDirtyCanvas(true, true);
+            } else if ((propName === "minimum" || propName === "maximum") && ["number", "slider", "knob"].includes(widget?.type)) {
+                widget.options.min = this.properties.minimum ?? 0;
+                widget.options.max = this.properties.maximum ?? 100;
+                this.setDirtyCanvas(true, true);
+            }
             return result;
         };
 

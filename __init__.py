@@ -15,6 +15,7 @@ from .nodes.logic.multi_toggles import MultiToggles
 from .nodes.logic.custom_combo import CustomCombo
 from .nodes.logic.constant_setter import ConstantSetter
 from .nodes.logic.any_switch import AnySwitch
+from .nodes.logic.case_of import CaseOf
 from .nodes.logic.show_any import ShowAny
 from .nodes.logic.model_load_later import (
     UNETLoaderLater,
@@ -55,6 +56,7 @@ NODE_CLASS_MAPPINGS = {
     as_node_name(CustomCombo): CustomCombo,
     as_node_name(ConstantSetter): ConstantSetter,
     as_node_name(AnySwitch): AnySwitch,
+    as_node_name(CaseOf): CaseOf,
     as_node_name(ShowAny): ShowAny,
     as_node_name(UNETLoaderLater): UNETLoaderLater,
     as_node_name(CLIPLoaderLater): CLIPLoaderLater,
@@ -97,6 +99,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     as_node_name(CustomCombo): "Custom combo box [darkilNodes]",
     as_node_name(ConstantSetter): "Constant Setter [darkilNodes]",
     as_node_name(AnySwitch): "Any Switch [darkilNodes]",
+    as_node_name(CaseOf): "Case Of [darkilNodes]",
     as_node_name(ShowAny): "Show Any [darkilNodes]",
     as_node_name(UNETLoaderLater): "Diffusion Model Load Later [darkilNodes]",
     as_node_name(CLIPLoaderLater): "CLIP Load Later [darkilNodes]",

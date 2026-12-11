@@ -150,6 +150,28 @@ export function tokenize(text) {
     return tokens;
 }
 
+export function collectPromptBlocks(text) {
+    const stack = [];
+    const blocks = [];
+    for (const token of tokenize(text)) {
+        const toggle = token.type.startsWith("toggle");
+        if (!toggle && !token.type.startsWith("block")) continue;
+        const kind = toggle ? "optional" : token.meta.name;
+        const name = token.meta.name.trim();
+        const top = stack.at(-1);
+        const matches = top?.kind === kind && top.name === name;
+        const legacyClose = toggle && matches && !token.meta.group;
+        if (token.type.endsWith("Close") || legacyClose) {
+            if (!matches) continue;
+            stack.pop();
+            blocks.push({ ...top, bodyEnd: token.start, end: token.end });
+        } else {
+            stack.push({ kind, name, start: token.start, bodyStart: token.end, parent: top?.start });
+        }
+    }
+    return blocks.sort((a, b) => a.start - b.start);
+}
+
 // Parse the inside of a matched {{...}} for caret help. Mirrors parsePlaceholders'
 // USE_INPUT rule but tolerant (used for hints only).
 const BOOL_LIKE = new Set(["true", "false", "yes", "no", "on", "off", "1", "0", "+", "t", "check"]);
@@ -192,7 +214,8 @@ export function describeToken(t, L = EN) {
             const ti = TYPE_LOOKUP[(f.type || "").toUpperCase()];
             const kind = ti ? L.typeDesc[ti.kind] : L.typeDesc.string;
             const socket = f.useInput && BOOL_LIKE.has(f.useInput.toLowerCase()) && /^(true|yes|on|1|\+|t|check)$/i.test(f.useInput) ? L.d.socket() : "";
-            return L.d.phFull(f.name, f.type, kind, socket);
+            const hint = f.fields >= 4 ? ` ${L.ui.variable.hint}` : "";
+            return L.d.phFull(f.name, f.type, kind, socket) + hint;
         }
         case "directiveOpen":
         case "directiveClose": {
@@ -308,8 +331,7 @@ export function escapeHtml(s) {
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-export function renderHighlightHTML(text, problems = []) {
-    const tokens = tokenize(text);
+export function renderHighlightHTML(text, problems = [], tokens = tokenize(text)) {
     let html = "";
     let pos = 0;
     for (let i = 0; i < tokens.length; i++) {
